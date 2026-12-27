@@ -1597,7 +1597,7 @@ static int l_array_foreach(lua_State *L) {
     for (int32_t i = 0; i < num; i++) {
         lua_pushvalue(L, 2);
         lua_pushinteger(L, i + 1);
-        push_prop_value(L, ud[1], data + (uint64_t)i * (uint64_t)esz);
+        push_map_param(L, ud[1], data + (uint64_t)i * (uint64_t)esz);
         if (lua_pcall(L, 2, 0, 0) != 0) {
             LOG("[ue4ss] Array:ForEach ERROR: %s\n", lua_tostring(L, -1));
             lua_pop(L, 1);
