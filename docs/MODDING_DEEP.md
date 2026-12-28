@@ -1,6 +1,6 @@
 # Deep Modding Guide (Non-Lua)
 
-In addition to **LayeredFS** asset replacements and **UE4SS (Lua)** / **MogHub** scripts, `echo-recomp` supports native C/C++ plugins and SPIR-V shader overrides.
+In addition to **LayeredFS** asset replacements and **UE4SS (Lua)** / **MogHub** scripts, `echo-recomp` supports native C/C++ plugins, SPIR-V shader overrides, declarative data patches, and runtime `UDataTable` CSV scalar overrides.
 
 ---
 
@@ -39,6 +39,7 @@ ECHO_PLUGIN_EXPORT void echo_plugin_shutdown(void);
 - `hook_dispatch(guest_pc, fn)` / `unhook_dispatch(guest_pc, fn)` — lock-free hook registration for indirect `rt_dispatch()` calls (vtables, function pointers, `ProcessEvent`, `FUNC_Native`, and HLE stubs). Zero overhead when no hooks are registered.
 - `add_toggle(label, desc, &val, on_change)` / `add_slider_int(label, desc, &val, min, max, on_change)` — register native controls rendered directly inside `F1` → **Mods** → **NATIVE PLUGINS** (no ImGui dependency required in plugins).
 - `get_uobject_name(uobj, out, cap)` / `get_uobject_full_name(uobj, out, cap)` — resolve UE5 `UObject` / `UFunction` names safely (useful inside `ProcessEvent` hooks).
+- `hook_ufunction(func_name, fn)` / `unhook_ufunction(func_name, fn)` — hook UE5 `ProcessEvent` calls by `UFunction` short name (e.g. `"ReceiveBeginPlay"`), full name substring, or `"*"` to observe all calls. Works with or without Lua mods loaded and preserves ABI v1 backwards compatibility.
 
 ### Compiling (Linux)
 ```bash
@@ -86,5 +87,28 @@ write  = 74 00 2e 00
 - Every patch validates that `expect` and `write` have the same length, every page is mapped (`plat_mem_read`), and the original bytes match `expect` before writing.
 - Mismatches are safely skipped and logged.
 - Multiple `[patch]` sections are supported in a single `.ini` file.
+- Individual patches can be toggled on/off in `F1` → **Mods** → **PATCHES** (persisted to `$NIER_DATA/disabled_patches.txt`; changes take effect after restarting the game).
 - Set `ECHO_PATCHES=0` to disable all declarative patches globally.
 - *Note:* Because `echo-recomp` is a static recompiler, memory patches affect guest **data** (constants/tables/strings), not already-compiled C functions. For code hooks, use a Native Plugin (Section 1).
+
+---
+
+## 4. Runtime `UDataTable` CSV Scalar Overrides (`datatables/*.csv`)
+
+Enabled mods can override scalar fields of existing rows in loaded UE5 `UDataTable` assets without LuaJIT by placing a CSV file named after the `UDataTable` object under:
+
+```text
+$NIER_DATA/mods/<ModName>/datatables/<DataTableName>.csv
+```
+
+Example (`DT_Example.csv`):
+```csv
+RowName,MaxHP,Attack,CriticalRate,IsBoss
+Goblin_01,150,24,0.15,false
+Slime_01,80,12,0.05,0
+```
+
+- The first column must be the row key (`FName`); remaining column headers match UE5 `FProperty` names on the table's row struct.
+- Supported scalar types: `BoolProperty`, `ByteProperty`, `EnumProperty`, `Int8Property`, `Int16Property`, `UInt16Property`, `IntProperty`, `UInt32Property`, `Int64Property`, `UInt64Property`, `FloatProperty`, and `DoubleProperty`.
+- Only **existing rows** are modified (no guest heap allocations are performed). Unknown rows, columns, and non-scalar fields are safely skipped.
+- Overrides run once automatically after `GUObjectArray` is populated, with zero per-frame overhead when no `datatables/` folder exists in enabled mods.
