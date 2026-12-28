@@ -73,7 +73,6 @@ Static x86-64 recompilation (**Linux & Windows**) of *Final Fantasy Resonance* (
 ## Open items / Next steps
 1. **Remaining jump tables (31 / 5,937):** left for targeted fixes (if any `rt_dispatch: unknown target` occurs) or future CFG/Unicorn analysis.
 2. **Native `2560x1440` output (above `1920x1080`):** investigated up to `f_7104184270 -> f_7102f1a090 -> FNVNViewport::Resize (f_710244ab50) -> f_71024557d0`. The NVN texture (`flags 0x9`) accepts `2560x1440` without crashing, but Slate/UI and the 3D viewport stay at `1920x1080` above `f_7102f1a090` (deferred to a future step).
-3. **MogHub `DataTable:ForEachRow` Lua error:** investigate `[ue4ss] DataTable:ForEachRow ERROR: .../mods/MogHub/Scripts/kit/tables.lua:80: attempt to concatenate local 'rowName' (a table value)` observed in local logs.
 
 ## Useful commands
 ```bash

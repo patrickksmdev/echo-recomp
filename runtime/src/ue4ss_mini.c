@@ -1413,7 +1413,7 @@ static int l_datatable_foreach_row(lua_State *L) {
         ue5_decode_fname_at(elem, rname, sizeof(rname));
 
         lua_pushvalue(L, 2);
-        push_fname_obj(L, rname);
+        lua_pushstring(L, rname);
         uint64_t *ud = (uint64_t *)lua_newuserdata(L, sizeof(uint64_t) * 2);
         ud[0] = row_ptr;
         ud[1] = row_struct;
