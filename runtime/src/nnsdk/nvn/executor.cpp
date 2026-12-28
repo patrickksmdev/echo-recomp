@@ -11970,6 +11970,9 @@ void Executor::dispatch(const cmd::Dispatch& v) {
     for (const Bound& b : textures) {
         const bool image = b.r->kind == Resource::Image;
         Texture* t = b.tex && b.tex->image ? b.tex : &dummy_;
+        // Do NOT apply integer_bits_format() to compute COMBINED_IMAGE_SAMPLER views here: forcing raw UINT views on
+        // B10G11R11_UFLOAT_PACK32 / R8_UNORM in c66c6a958ef19399 causes red blotches on characters (reverted in
+        // 3e4c552). Only storage_view() should apply it.
         VkImageView iv = image ? storage_view(b.tex, b.view, b.r->texture_type, b.r->is_integer)
                                : t == b.tex ? view(*t, b.view, false) : dummy_view(b.r->texture_type);
         if (!iv) continue;  // imagen sin vista posible, ni la de reserva: sin escribir
