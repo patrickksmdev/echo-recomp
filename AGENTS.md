@@ -49,4 +49,4 @@ cmake --build /games/ffr-recomp/echo-recomp/build --target plat_test && /games/f
 ```
 - When changing `runtime/` or `tools/` code, rebuild and run the relevant automated test targets in `tools/tests/` (`plat_test`, `hle_test`, `hle_libc_test`, `hle_fs_test`, `launcher_build_test`, `launcher_nup_test`, `nup_reader_test`, `pad_style_test`) when applicable.
 - For in-game UI, input, mod, or hook changes, note clearly what was verified in-game vs. only compiled/headless-tested (and on which platform: Linux vs. Windows).
-- Do not commit or push changes unless explicitly asked.
+- When committing changes, always split them into separate, focused commits by feature/fix without asking how to group them. Do not push changes unless explicitly asked.
