@@ -11970,8 +11970,21 @@ void Executor::dispatch(const cmd::Dispatch& v) {
     for (const Bound& b : textures) {
         const bool image = b.r->kind == Resource::Image;
         Texture* t = b.tex && b.tex->image ? b.tex : &dummy_;
-        VkImageView iv = image ? storage_view(b.tex, b.view, b.r->texture_type, b.r->is_integer)
-                               : t == b.tex ? view(*t, b.view, false) : dummy_view(b.r->texture_type);
+        VkImageView iv = VK_NULL_HANDLE;
+        if (image) {
+            iv = storage_view(b.tex, b.view, b.r->texture_type, b.r->is_integer);
+        } else if (t == b.tex) {
+            TextureViewDesc tv = b.view;
+            if (b.r->is_integer && !NVN_FLAG("sin_imagen_bits")) {
+                if (const int fmt = integer_bits_format(*t, tv); fmt >= 0) {
+                    tv.flags |= kViewFormat;
+                    tv.format = fmt;
+                }
+            }
+            iv = view(*t, tv, false);
+        } else {
+            iv = dummy_view(b.r->texture_type);
+        }
         if (!iv) continue;  // imagen sin vista posible, ni la de reserva: sin escribir
         images.push_back({image ? VK_NULL_HANDLE : sampler(b.smp), iv, VK_IMAGE_LAYOUT_GENERAL});
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
