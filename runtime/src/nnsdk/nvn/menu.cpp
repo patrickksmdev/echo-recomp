@@ -37,6 +37,7 @@
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/runtime.h"
 #include "../../plat.h"
+#include "../../patch_loader.h"
 #include "../../plugin_loader.h"
 #include "../../ui_theme.h"
 
@@ -1463,6 +1464,39 @@ void draw_menu_ui(SDL_Window* win, VkExtent2D extent) {
             draw_desc("Mods load in alphabetical order (later mods override earlier ones on file conflicts). Restart the game to apply changes.");
         }
 
+        const int patch_count = patch_loader_count();
+        if (patch_count > 0) {
+            ImGui::Dummy(ImVec2(0, 12.0f * scale));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * scale, 14.0f * scale));
+            ImGui::BeginChild("##card_mods_patches", ImVec2(0, 0),
+                              ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened);
+            char pt_title[64];
+            snprintf(pt_title, sizeof(pt_title), "PATCHES (%d)", patch_count);
+            draw_section_label(pt_title, scale, true);
+            for (int pi = 0; pi < patch_count; ++pi) {
+                bool en = patch_loader_enabled(pi);
+                int st = patch_loader_status(pi);
+                const char* st_text = "Applied";
+                if (st == ECHO_PATCH_DISABLED) st_text = "Disabled (restart to apply)";
+                else if (st == ECHO_PATCH_MISMATCH) st_text = "Skipped: original bytes mismatch";
+                else if (st == ECHO_PATCH_UNMAPPED) st_text = "Skipped: unmapped address";
+                else if (st == ECHO_PATCH_INVALID) st_text = "Skipped: invalid patch entry";
+                char desc_buf[320];
+                snprintf(desc_buf, sizeof(desc_buf), "%s/%s  •  %s",
+                         patch_loader_mod_name(pi), patch_loader_file_name(pi), st_text);
+                char pid[32];
+                snprintf(pid, sizeof(pid), "##patch_%d", pi);
+                if (echo_ui::setting_toggle_row(pid, patch_loader_name(pi), desc_buf,
+                                                &en, false, g_fonts, scale, pi + 1 < patch_count)) {
+                    patch_loader_set_enabled(pi, en);
+                }
+            }
+            ImGui::Spacing();
+            draw_desc("Changes to individual patches take effect after restarting the game. Disable globally with ECHO_PATCHES=0.");
+            ImGui::EndChild();
+            ImGui::PopStyleVar();
+        }
+
         const int pcount = plugin_loader_count();
         if (pcount > 0) {
             ImGui::Dummy(ImVec2(0, 12.0f * scale));
@@ -1504,7 +1538,10 @@ void draw_menu_ui(SDL_Window* win, VkExtent2D extent) {
                 }
             }
             ImGui::Spacing();
-            draw_desc("Native plugins run compiled C/C++ code with full system access. Disable globally with ECHO_PLUGINS=0.");
+            ImGui::SetWindowFontScale(0.84f);
+            ImGui::TextColored(echo_ui::kWarning, "Warning: Native plugins execute arbitrary compiled C/C++ code with full system access.");
+            ImGui::SetWindowFontScale(1.0f);
+            draw_desc("Only install plugins from sources you trust. Disable globally with ECHO_PLUGINS=0.");
             ImGui::EndChild();
             ImGui::PopStyleVar();
         }
