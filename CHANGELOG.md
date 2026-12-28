@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Dedicated `Input` tab in the `F1` overlay with `Controller Type` and live keyboard/controller remapping for all 20 actions (style-aware button labels, analog triggers, clear/cancel, reset defaults).
 - MogHub `MOD HOTKEYS` editor in `F1` → `Mods` supporting keyboard combos and controller buttons.
 - Gamepad button queries in `PlayerController:IsInputKeyDown`.
+- Individual toggles and status display for declarative `patches/*.ini` in `F1` → `Mods` (persisted to `disabled_patches.txt`), plus an explicit native-code warning under `NATIVE PLUGINS`.
+- Non-blocking GitHub Releases update check in the launcher (using `curl` / `curl.exe`, silenced offline or when `ECHO_VERSION=dev` / `ECHO_NO_UPDATE_CHECK=1`).
+- C `UFunction` / `ProcessEvent` hooks (`hook_ufunction` / `unhook_ufunction`) appended to `EchoHostAPI` (backwards-compatible with ABI v1 plugins).
+- MVP runtime `UDataTable` CSV scalar override loader (`<mod>/datatables/<DataTableName>.csv`, works with or without LuaJIT).
 
 ### Fixed
 - Wrapped primitive elements in `Array:ForEach` with `:get()` in mini-UE4SS.
