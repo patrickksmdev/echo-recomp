@@ -42,6 +42,14 @@ struct Cpu;
 typedef int (*EchoDispatchHookFn)(struct Cpu *cpu, uint64_t guest_pc,
                                   void (*orig_fn)(struct Cpu *cpu));
 
+/* Called when a hooked UE5 UFunction executes via ProcessEvent.
+ * `uobj` is the target UObject (`this`), `ufunc` is the UFunction*,
+ * `params` is the Blueprint parameter buffer (may be 0).
+ * Return 1 if the plugin handled the call (and called orig_fn if desired).
+ * Return 0 to fall through to the original ProcessEvent call. */
+typedef int (*EchoUFunctionHookFn)(struct Cpu *cpu, uint64_t uobj, uint64_t ufunc,
+                                    uint64_t params, void (*orig_fn)(struct Cpu *cpu));
+
 /* Called on the UI thread when a plugin-registered F1 toggle or slider changes. */
 typedef void (*EchoOptionChangedFn)(int new_value);
 
@@ -90,6 +98,15 @@ typedef struct EchoHostAPI {
 
     /* Resolve a UE5 UObject's full name (Class Package.Outer.Object). */
     void (*get_uobject_full_name)(uint64_t uobj, char *out, size_t out_cap);
+
+    /* Register a ProcessEvent hook matched by UFunction short name (e.g. "ReceiveBeginPlay"),
+     * full name substring, or "*" for all calls. Works with or without Lua mods loaded.
+     * Appended at end of EchoHostAPI to keep ABI v1 backwards compatibility.
+     * Returns 1 on success, 0 if table is full or arguments invalid. */
+    int (*hook_ufunction)(const char *func_name, EchoUFunctionHookFn fn);
+
+    /* Unregister a previously registered UFunction hook. Returns 1 if removed. */
+    int (*unhook_ufunction)(const char *func_name, EchoUFunctionHookFn fn);
 } EchoHostAPI;
 
 typedef int (*EchoPluginInitFn)(const EchoHostAPI *host, EchoPluginInfo *out_info);

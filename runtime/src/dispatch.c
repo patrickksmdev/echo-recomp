@@ -2973,6 +2973,11 @@ void rt_dispatch(Cpu *c) {
             extern int ue4ss_on_process_event(Cpu *c, GuestFn orig_fn);
             if (ue4ss_on_process_event(c, fn)) return;
         }
+        extern volatile int g_plugin_ufunc_hook_count;
+        if (__builtin_expect(g_plugin_ufunc_hook_count > 0, 0)) {
+            extern int plugin_on_process_event(Cpu *c, GuestFn orig_fn);
+            if (plugin_on_process_event(c, fn)) return;
+        }
     }
     {
         extern volatile int g_ue4ss_native_hook_count;

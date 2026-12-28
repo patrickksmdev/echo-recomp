@@ -49,6 +49,14 @@ typedef struct {
     EchoDispatchHookFn fn;
 } PluginHook;
 
+#define MAX_PLUGIN_UFUNC_HOOKS 64
+
+typedef struct {
+    char name[128];
+    int match_all;
+    EchoUFunctionHookFn fn;
+} PluginUFuncHook;
+
 static pthread_mutex_t g_plugin_mu = PTHREAD_MUTEX_INITIALIZER;
 static LoadedPlugin g_plugins[MAX_PLUGINS];
 static int g_plugin_count = 0;
@@ -56,6 +64,9 @@ static int g_plugin_initialized = 0;
 
 static PluginHook g_hooks[MAX_PLUGIN_HOOKS];
 volatile int g_plugin_hook_count = 0;
+
+static PluginUFuncHook g_ufunc_hooks[MAX_PLUGIN_UFUNC_HOOKS];
+volatile int g_plugin_ufunc_hook_count = 0;
 
 static EchoPluginOption g_options[MAX_PLUGIN_OPTIONS];
 static int g_option_count = 0;
@@ -185,6 +196,48 @@ static int host_unhook_dispatch(uint64_t guest_pc, EchoDispatchHookFn fn) {
     return removed;
 }
 
+static int host_hook_ufunction(const char *func_name, EchoUFunctionHookFn fn) {
+    if (!func_name || !func_name[0] || !fn) return 0;
+    pthread_mutex_lock(&g_plugin_mu);
+    for (int i = 0; i < g_plugin_ufunc_hook_count; i++) {
+        if (__atomic_load_n(&g_ufunc_hooks[i].fn, __ATOMIC_RELAXED) == NULL) {
+            snprintf(g_ufunc_hooks[i].name, sizeof g_ufunc_hooks[i].name, "%s", func_name);
+            g_ufunc_hooks[i].match_all = (strcmp(func_name, "*") == 0);
+            __atomic_store_n(&g_ufunc_hooks[i].fn, fn, __ATOMIC_RELEASE);
+            pthread_mutex_unlock(&g_plugin_mu);
+            LOG("[plugin] hooked UFunction '%s'\n", func_name);
+            return 1;
+        }
+    }
+    if (g_plugin_ufunc_hook_count >= MAX_PLUGIN_UFUNC_HOOKS) {
+        pthread_mutex_unlock(&g_plugin_mu);
+        return 0;
+    }
+    int idx = g_plugin_ufunc_hook_count;
+    snprintf(g_ufunc_hooks[idx].name, sizeof g_ufunc_hooks[idx].name, "%s", func_name);
+    g_ufunc_hooks[idx].match_all = (strcmp(func_name, "*") == 0);
+    __atomic_store_n(&g_ufunc_hooks[idx].fn, fn, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_plugin_ufunc_hook_count, idx + 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_plugin_mu);
+    LOG("[plugin] hooked UFunction '%s'\n", func_name);
+    return 1;
+}
+
+static int host_unhook_ufunction(const char *func_name, EchoUFunctionHookFn fn) {
+    if (!func_name || !func_name[0] || !fn) return 0;
+    pthread_mutex_lock(&g_plugin_mu);
+    int removed = 0;
+    for (int i = 0; i < g_plugin_ufunc_hook_count; i++) {
+        if (g_ufunc_hooks[i].fn == fn && strcmp(g_ufunc_hooks[i].name, func_name) == 0) {
+            __atomic_store_n(&g_ufunc_hooks[i].fn, NULL, __ATOMIC_RELEASE);
+            removed = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_plugin_mu);
+    return removed;
+}
+
 static void *plugin_open(const char *path) {
 #if defined(_WIN32)
     return (void *)LoadLibraryA(path);
@@ -306,6 +359,8 @@ void plugin_loader_init(void) {
     g_host_api.add_slider_int = host_add_slider_int;
     g_host_api.get_uobject_name = host_get_uobject_name;
     g_host_api.get_uobject_full_name = host_get_uobject_full_name;
+    g_host_api.hook_ufunction = host_hook_ufunction;
+    g_host_api.unhook_ufunction = host_unhook_ufunction;
 
     DIR *d = opendir(mods_dir);
     if (!d) return;
@@ -346,6 +401,48 @@ int plugin_on_dispatch(Cpu *c, uint64_t pc, GuestFn orig_fn) {
         EchoDispatchHookFn fn = __atomic_load_n(&g_hooks[i].fn, __ATOMIC_ACQUIRE);
         if (fn && __atomic_load_n(&g_hooks[i].pc, __ATOMIC_ACQUIRE) == pc) {
             if (fn((struct Cpu *)c, pc, (void (*)(struct Cpu *))orig_fn)) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int plugin_on_process_event(Cpu *c, GuestFn orig_fn) {
+    int count = __atomic_load_n(&g_plugin_ufunc_hook_count, __ATOMIC_ACQUIRE);
+    if (count <= 0) return 0;
+
+    uint64_t uobj = c->x[0];
+    uint64_t ufunc = c->x[1];
+    uint64_t params = c->x[2];
+    char short_name[128] = {0};
+    char full_name[384] = {0};
+    int have_short = 0;
+    int have_full = 0;
+
+    for (int i = 0; i < count; i++) {
+        EchoUFunctionHookFn fn = __atomic_load_n(&g_ufunc_hooks[i].fn, __ATOMIC_ACQUIRE);
+        if (!fn) continue;
+        int match = g_ufunc_hooks[i].match_all;
+        if (!match) {
+            if (!have_short) {
+                ue4ss_get_object_name(ufunc, short_name, sizeof short_name);
+                have_short = 1;
+            }
+            if (short_name[0] && strcmp(short_name, g_ufunc_hooks[i].name) == 0) {
+                match = 1;
+            } else {
+                if (!have_full) {
+                    ue4ss_get_object_full_name(ufunc, full_name, sizeof full_name);
+                    have_full = 1;
+                }
+                if (full_name[0] && strstr(full_name, g_ufunc_hooks[i].name) != NULL) {
+                    match = 1;
+                }
+            }
+        }
+        if (match) {
+            if (fn((struct Cpu *)c, uobj, ufunc, params, (void (*)(struct Cpu *))orig_fn)) {
                 return 1;
             }
         }
