@@ -7820,6 +7820,9 @@ VkBufferView Executor::texel_binding(Stage s, const ProgramStage& ps, const Reso
     if (resolved) {
         const VkFormat bound = format;
         if (r.is_integer) {
+            // Do NOT coerce other UNORM formats (e.g. R8G8B8A8_UNORM) or 16-bit SFLOAT (e.g. R16_SFLOAT) to UINT here:
+            // that breaks Grandport plants/flowers (reverted twice: 1ecdda2, 54e99d2). Only R8_UNORM -> R8_UINT is kept
+            // (world map tile fix, ebeb54c).
             switch (format) {
                 case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SINT: format = VK_FORMAT_R8_UINT; break;
                 case VK_FORMAT_R16_SINT: format = VK_FORMAT_R16_UINT; break;
