@@ -18,27 +18,15 @@
 >
 > **AI Notice:** Parts of this project (code, debugging, tooling, and documentation) were developed with the assistance of AI tools.
 
-## Current Status (`v0.7.0`)
+## Current Status
 
-- **Deep Modding — Non-Lua (`v0.7.0`):** Native C/C++ **Plugin ABI v1** (`echo_plugin.h` + `plugin_loader.{h,c}` for `.so`/`.dll` plugins with lock-free `rt_dispatch` hooks, page-checked guest memory access, plugin-registered `F1` toggles/sliders, UE5 `UObject` name helpers, `ECHO_PLUGINS=0`, and `tools/tests/sample_plugin.c`), **SPIR-V shader overrides** by 64-bit fingerprint (`mods/<mod>/shaders/<hex16>.spv`), **declarative data/rodata patches** (`mods/<mod>/patches/*.ini` with strict `expect` validation and `ECHO_PATCHES=0`), and [docs/MODDING_DEEP.md](docs/MODDING_DEEP.md).
-- **Performance, UX & Mod Sync (`v0.6.2`):** Redesigned top-right ImGui **Performance Overlay** (uncapped FPS > 99, frametime ms + sparkline, CPU %, RAM, GPU % and VRAM via AMD sysfs / NVIDIA NVML), unified **`FPS Limit`** selector (`Auto` / `30` / `60` / `90` / `120` / `Unlimited`, experimental above 60 FPS via `MAILBOX_KHR`/`IMMEDIATE_KHR`, dynamic HLE VSync, and live UE5 `t.MaxFPS` override), **Face Button Layout** selector (`Auto` / `Nintendo` / `Xbox / PC`), **`Open Folder`** button in `F1` → `Mods`, automatic rotating save backups (`saves_backup/`, keeps latest 5), and native **MogHub Plugins** card synced with `MogHub/config.ini` (`[Plugins]`, ignoring `shared/`).
-- **Maintenance & hardening (`v0.6.1`):** Atomic multi-platform CI release publishing (`publish-release` job), CI env-var/SHA-pinning hardening, `zenity`/`kdialog` single-quote escaping, Lua mod security notice, Windows `plat_guest_rand()` CAS loop, `plat_aligned_realloc()` alignment preservation, Windows `ue5_ptr_ok()`/`resolve_rom_path()` fixes, bidirectional `enabled.txt` sync for UE4SS mods, and UE4SS credits.
-- **Windows x86-64 support (`v0.6.0`):** Native Windows 10/11 build packaged as `EchoRecomp-<version>-windows-x64.zip` (MSYS2 CLANG64, bundled Python with `unicorn`/`capstone`, automatic Zig download with SHA-256 verification), platform abstraction layer, 64-bit `long`/`off_t` fixes, F1 fullscreen/resize deadlock fix, and updated CI release workflow.
+See [STATUS.md](STATUS.md) for the current snapshot, jump table metrics, and open items, and [CHANGELOG.md](CHANGELOG.md) for release history.
 
-- **Chapter 1 completed (with all sidequests) with no bugs** on Linux x86-64 (Wayland / X11 + Vulkan).
-- **Audio:** Full 5.1 → stereo SDL2 audio output (`nn::audio::AudioOut`).
-- **Movies:** VP9 1080p cutscenes decoded via FFmpeg (`movie::Decoder`).
-- **Graphics & Performance:** NVN-over-Vulkan with Eden shader recompiler, **internal resolution / supersampling control** (`Auto`, `75%`–`200%`), FSR 1 (`EASU + RCAS`, with `B8G8R8A8_UNORM` swapchain support, `Force Full FSR 1` toggle, and live `FSR Sharpness` slider), sRGB/tonemap fixes, character/Esper FragDepth & fire LOD fixes, and **60 FPS unlock** (`present_interval = 1`).
-- **UI & Launcher UX:** Overhauled Dear ImGui launcher and `F1` overlay with shared sans-serif typography (`Noto Sans` / `Liberation Sans` / `DejaVu Sans`), toggle switches, keycap footer hints, crisp modal border, procedural 64×64 RGBA window icon, dynamic git-tag version badge (`ECHO_VERSION`), responsive maximized scaling, borderless fullscreen (`F11` / `Alt+Enter`), window resolution selector (`720p` / `1080p` / `2K` / `4K`), and persistent settings in `$NIER_DATA/echo_settings.ini`.
-- **Mods (LayeredFS + Mini-UE4SS LuaJIT 2.1):** Unified `mods/` folder with automatic separation of **LayeredFS** and **UE4SS (Lua)** mods in the `F1` overlay, built-in **mini-UE4SS** LuaJIT runtime with out-of-the-box **MogHub** support, lazy activation when Lua mods are enabled (`ECHO_UE4SS=0` to disable), and per-mod toggles.
-- **Controller Rumble:** Implemented `nn::hid::SendVibrationValue` via `SDL_GameControllerRumble` for native vibration and force-feedback mods (e.g. MogHub Rumble).
-- **Controller Type:** The game shows the buttons of the controller in use (PlayStation 5, PlayStation 4, Xbox-style or Nintendo, detected when it's plugged in), with the picture sets its own files already have. On PlayStation and Xbox-style controllers the bottom button confirms and the right one cancels, and the game's own **Switch Confirm Button** option flips that. The touchpad press is the Minus button on PlayStation controllers, as the pictures show (Share still works). `F1` → **Gameplay** → **Controller Type** picks one by hand and replaces **Face Button Layout** (`Nintendo` is the behaviour of earlier versions).
-- **Gameplay QoL:** **Gameplay** tab in the `F1` overlay with **Random Encounter Rate** (`0%`–`300%`), **Persistent Battle Cursor Memory** across battles, and **EXP / Gil / Vision XP Rate Multipliers** (`0%`–`300%`).
-- **Language restart:** `nn::oe::ExecuteProgram` restarts cleanly when changing language in-game.
-
-### Known Issues
-- 31 / 5,937 indirect jump table sites remain unresolved (`tools/fix_jumptables.py` resolved 99.5%).
-- Internal 3D render resolution is still controlled by UE5 Switch (`1920x1080` Docked / `1280x720` Handheld with dynamic resolution), upscaled to the window/swapchain resolution via FSR 1.
+- **Gameplay:** Chapter 1 completed (including all sidequests) with no bugs on Linux x86-64 (Wayland / X11 + Vulkan). Native **Windows x86-64** support is also available.
+- **Graphics & Performance:** NVN-over-Vulkan with Eden shader recompiler, internal resolution scaling (`Auto`, `75%`–`200%`), FSR 1 (`EASU + RCAS` with sharpness slider), borderless fullscreen, `FPS Limit` (`Auto` to `Unlimited`, experimental > 60 FPS), and a top-right Performance Overlay.
+- **Audio & Movies:** Full 5.1 → stereo SDL2 audio output (`nn::audio::AudioOut`) and FFmpeg VP9 1080p cutscene decoding (`movie::Decoder`).
+- **Input & UI (`F1` overlay):** Built-in Dear ImGui launcher and `F1` settings overlay with dynamic controller icons/layout (Nintendo, PS5, PS4, Xbox/PC), native rumble, live remapping, automatic rotating save backups, and QoL toggles (encounter rate, battle cursor memory, EXP/Gil/Vision XP multipliers).
+- **Modding:** Unified `mods/` directory supporting **LayeredFS**, built-in **mini-UE4SS** (LuaJIT 2.1, MogHub support), **native C/C++ plugins** (ABI v1), **SPIR-V shader overrides**, and **declarative data/rodata patches** (see [docs/MODDING_DEEP.md](docs/MODDING_DEEP.md)).
 
 ## Requirements (Linux x86-64)
 
@@ -183,7 +171,9 @@ For native C/C++ plugins (`.so` / `.dll`, ABI v1) and SPIR-V shader overrides (`
 - `tools/` — NSO parser, AArch64-to-C static lifter, code generator, and jump-table resolver (`fix_jumptables.py`).
 - `runtime/` — Host runtime (CPU state, dispatch, kernel/OS HLE, filesystem/LayeredFS, SDL2 audio, FFmpeg VP9 movie decoder, NVN-over-Vulkan, ImGui overlay).
 - `third_party/` — External dependencies (fetched via `tools/setup.sh`, plus local `imgui/`).
-- `STATUS.md` — Detailed changelog, verified fixes, and known issues.
+- `STATUS.md` — Concise snapshot of the current state and open items.
+- `CHANGELOG.md` — Release history and notable changes.
+- `CONTRIBUTING.md` — Contribution and bug-reporting guidelines.
 - `recomplauncher.json` — [RecompLauncher](https://github.com/elripalda/RecompLauncher) integration manifest.
 
 ## Credits & Acknowledgments
