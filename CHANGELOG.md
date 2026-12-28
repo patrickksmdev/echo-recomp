@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
 ### Added
 - Dedicated `Input` tab in the `F1` overlay with `Controller Type` and live keyboard/controller remapping for all 20 actions (style-aware button labels, analog triggers, clear/cancel, reset defaults).
 - MogHub `MOD HOTKEYS` editor in `F1` → `Mods` supporting keyboard combos and controller buttons.
@@ -16,6 +18,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - MVP runtime `UDataTable` CSV scalar override loader (`<mod>/datatables/<DataTableName>.csv`, works with or without LuaJIT).
 
 ### Fixed
+- Enabled `integer_variant()` for `Stage::Compute` 8/16-bit integer texel buffers (resolves `VUID-vkCmdDispatch-format-07753` on UE5's `R16_UINT` light grid buffer `cs_imgbuf2_120`; verified with Vulkan validation on Linux/RADV, awaiting Intel hardware confirmation).
+- Kept Grandport foliage/flowers protected against non-`R8` `UNORM` / 16-bit `SFLOAT` → `UINT` texel buffer coercion with an explicit guard comment in `texel_binding()`.
 - Wrapped primitive elements in `Array:ForEach` with `:get()` in mini-UE4SS.
 - Passed `DataTable:ForEachRow` row names as Lua strings.
 
