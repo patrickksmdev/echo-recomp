@@ -104,6 +104,7 @@ add_executable(echo_recomp
     runtime/src/hle_nn_fs.c
     runtime/src/hle_nn_vi.c
     runtime/src/hle_nn_hid.c
+    runtime/src/input_map.c
     runtime/src/pad_style.c
     runtime/src/pad_pictures.c
     runtime/src/hle_movie.c

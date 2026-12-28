@@ -4,6 +4,7 @@
 #include "plugin_loader.h"
 #include "pad_pictures.h"
 #include "pad_style.h"
+#include "input_map.h"
 #include <SDL.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -147,6 +148,20 @@ static void request_clean_exit(const char *reason) {
     _exit(0);
 }
 
+static bool pad_code_down(SDL_GameController *pad, int pad_code) {
+    if (pad_code == INPUT_PAD_UNBOUND) return false;
+    if (pad_code == INPUT_PAD_LT) return SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8000;
+    if (pad_code == INPUT_PAD_RT) return SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8000;
+    if (pad_code >= 0 && pad_code < SDL_CONTROLLER_BUTTON_MAX) {
+        return SDL_GameControllerGetButton(pad, (SDL_GameControllerButton)pad_code) != 0;
+    }
+    return false;
+}
+
+static bool key_code_down(const Uint8 *ks, int numkeys, int sc) {
+    return (ks && sc > 0 && sc < numkeys && ks[sc] != 0);
+}
+
 static void hid_poll_locked(void) {
     uint64_t t = now_ns();
     if (t - g_last_poll_ns < 4000000ull) return;
@@ -236,27 +251,35 @@ static void hid_poll_locked(void) {
     int32_t lx = 0, ly = 0, rx = 0, ry = 0;
 
     if (g_pad && SDL_GameControllerGetAttached(g_pad)) {
-        /* SDL names a Nintendo pad's face buttons by their letters, and every other pad's by their places */
-        bool is_nintendo = pad_kind() == PAD_KIND_NINTENDO;
-        btns |= pad_face_bits(SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_A),
-                              SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_B),
-                              SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_X),
-                              SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_Y),
-                              is_nintendo, pad_style_swap_active()); /* A, B, X, Y */
-        if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_LEFTSTICK)) btns |= (1ull << 4);
-        if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_RIGHTSTICK)) btns |= (1ull << 5);
-        if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) btns |= (1ull << 6); /* L */
-        if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) btns |= (1ull << 7); /* R */
-        if (SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8000) btns |= (1ull << 8); /* ZL */
-        if (SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8000) btns |= (1ull << 9); /* ZR */
-        if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_START)) btns |= (1ull << 10); /* Plus */
-        if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_BACK)) btns |= (1ull << 11); /* Minus */
+        if (input_map_face_buttons_default()) {
+            /* SDL names a Nintendo pad's face buttons by their letters, and every other pad's by their places */
+            bool is_nintendo = pad_kind() == PAD_KIND_NINTENDO;
+            btns |= pad_face_bits(SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_A),
+                                  SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_B),
+                                  SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_X),
+                                  SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_Y),
+                                  is_nintendo, pad_style_swap_active()); /* A, B, X, Y */
+        } else {
+            if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_A))) btns |= (1ull << 0);
+            if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_B))) btns |= (1ull << 1);
+            if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_X))) btns |= (1ull << 2);
+            if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_Y))) btns |= (1ull << 3);
+        }
+        if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_L3))) btns |= (1ull << 4);
+        if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_R3))) btns |= (1ull << 5);
+        if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_L))) btns |= (1ull << 6); /* L */
+        if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_R))) btns |= (1ull << 7); /* R */
+        if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_ZL))) btns |= (1ull << 8); /* ZL */
+        if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_ZR))) btns |= (1ull << 9); /* ZR */
+        if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_PLUS))) btns |= (1ull << 10); /* Plus */
+        if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_MINUS))) btns |= (1ull << 11); /* Minus */
         /* The PS5 and PS4 pictures show the touchpad for Minus: on those consoles a game doesn't get the Share button */
-        if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_TOUCHPAD)) btns |= (1ull << 11);
-        if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) btns |= (1ull << 12);
-        if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_UP)) btns |= (1ull << 13);
-        if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) btns |= (1ull << 14);
-        if (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) btns |= (1ull << 15);
+        if (input_map_get_pad(INPUT_ACT_MINUS) == SDL_CONTROLLER_BUTTON_BACK &&
+            SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_TOUCHPAD)) btns |= (1ull << 11);
+        if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_DPAD_LEFT))) btns |= (1ull << 12);
+        if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_DPAD_UP))) btns |= (1ull << 13);
+        if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_DPAD_RIGHT))) btns |= (1ull << 14);
+        if (pad_code_down(g_pad, input_map_get_pad(INPUT_ACT_DPAD_DOWN))) btns |= (1ull << 15);
 
         lx = clamp_axis((int32_t)SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTX));
         ly = clamp_axis(-(int32_t)SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTY));
@@ -283,24 +306,30 @@ static void hid_poll_locked(void) {
     }
     prev_fs_combo = fs_combo;
     if (ks && numkeys > SDL_SCANCODE_ESCAPE) {
-        if ((ks[SDL_SCANCODE_RETURN] && !alt_held) || ks[SDL_SCANCODE_Z] || ks[SDL_SCANCODE_SPACE]) btns |= (1ull << 0); /* A */
-        if (ks[SDL_SCANCODE_BACKSPACE] || ks[SDL_SCANCODE_X] || ks[SDL_SCANCODE_ESCAPE]) btns |= (1ull << 1); /* B */
-        if (ks[SDL_SCANCODE_C]) btns |= (1ull << 2); /* X */
-        if (ks[SDL_SCANCODE_V]) btns |= (1ull << 3); /* Y */
-        if (ks[SDL_SCANCODE_Q]) btns |= (1ull << 6); /* L */
-        if (ks[SDL_SCANCODE_E]) btns |= (1ull << 7); /* R */
-        if (ks[SDL_SCANCODE_1]) btns |= (1ull << 8); /* ZL */
-        if (ks[SDL_SCANCODE_3]) btns |= (1ull << 9); /* ZR */
-        if (ks[SDL_SCANCODE_TAB]) btns |= (1ull << 10); /* Plus */
-        if (ks[SDL_SCANCODE_M]) btns |= (1ull << 11); /* Minus */
-        if (ks[SDL_SCANCODE_LEFT]) btns |= (1ull << 12);
-        if (ks[SDL_SCANCODE_UP]) btns |= (1ull << 13);
-        if (ks[SDL_SCANCODE_RIGHT]) btns |= (1ull << 14);
-        if (ks[SDL_SCANCODE_DOWN]) btns |= (1ull << 15);
-        if (ks[SDL_SCANCODE_A]) lx = -32767;
-        if (ks[SDL_SCANCODE_D]) lx = 32767;
-        if (ks[SDL_SCANCODE_W]) ly = 32767;
-        if (ks[SDL_SCANCODE_S]) ly = -32767;
+        int ka = input_map_get_key(INPUT_ACT_A);
+        int kb = input_map_get_key(INPUT_ACT_B);
+        if (key_code_down(ks, numkeys, ka) ||
+            (ka == SDL_SCANCODE_Z && ((ks[SDL_SCANCODE_RETURN] && !alt_held) || ks[SDL_SCANCODE_SPACE]))) btns |= (1ull << 0); /* A */
+        if (key_code_down(ks, numkeys, kb) ||
+            (kb == SDL_SCANCODE_X && (ks[SDL_SCANCODE_BACKSPACE] || ks[SDL_SCANCODE_ESCAPE]))) btns |= (1ull << 1); /* B */
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_X))) btns |= (1ull << 2); /* X */
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_Y))) btns |= (1ull << 3); /* Y */
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_L3))) btns |= (1ull << 4);
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_R3))) btns |= (1ull << 5);
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_L))) btns |= (1ull << 6); /* L */
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_R))) btns |= (1ull << 7); /* R */
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_ZL))) btns |= (1ull << 8); /* ZL */
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_ZR))) btns |= (1ull << 9); /* ZR */
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_PLUS))) btns |= (1ull << 10); /* Plus */
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_MINUS))) btns |= (1ull << 11); /* Minus */
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_DPAD_LEFT))) btns |= (1ull << 12);
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_DPAD_UP))) btns |= (1ull << 13);
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_DPAD_RIGHT))) btns |= (1ull << 14);
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_DPAD_DOWN))) btns |= (1ull << 15);
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_MOVE_LEFT))) lx = -32767;
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_MOVE_RIGHT))) lx = 32767;
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_MOVE_UP))) ly = 32767;
+        if (key_code_down(ks, numkeys, input_map_get_key(INPUT_ACT_MOVE_DOWN))) ly = -32767;
     }
 
     if (lx < -16384) btns |= (1ull << 16);

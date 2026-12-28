@@ -1,4 +1,6 @@
 #include "nnsdk/nvn/menu.h"
+#include "input_map.h"
+#include "pad_style.h"
 
 #include <SDL2/SDL.h>
 #include <sys/stat.h>
@@ -63,6 +65,9 @@ namespace {
 
 std::atomic<bool> g_open{false};
 std::atomic<int> g_bind_hotkey_idx{-1};
+std::atomic<int> g_bind_input_act{-1};
+std::atomic<int> g_bind_input_kind{0};  // 0 = keyboard, 1 = controller
+std::atomic<int> g_bind_cooldown{0};    // suppress B-close / L/R tab for a few frames after binding
 std::vector<std::string> g_bind_pad_seq;
 uint64_t g_bind_pad_held_mask = 0;
 std::atomic<bool> g_focus_content_pending{false};
@@ -649,7 +654,7 @@ void draw_menu_ui(SDL_Window* win, VkExtent2D extent) {
     const float footer_h = 52.0f * scale;
     const float body_h = h - footer_h;
 
-    const char* tabs[] = {"Video", "Audio", "Gameplay", "Fixes", "Mods"};
+    const char* tabs[] = {"Video", "Audio", "Gameplay", "Input", "Fixes", "Mods"};
 
     // Left navigation rail
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.048f, 0.058f, 0.088f, 0.99f));
@@ -668,10 +673,14 @@ void draw_menu_ui(SDL_Window* win, VkExtent2D extent) {
     echo_ui::draw_row_divider(0.24f);
     ImGui::Dummy(ImVec2(0, 6.0f * scale));
 
-    constexpr int kNumTabs = 5;
+    constexpr int kNumTabs = 6;
     int next_tab = g_active_tab;
+    int cooldown = g_bind_cooldown.load(std::memory_order_relaxed);
+    if (cooldown > 0) g_bind_cooldown.store(cooldown - 1, std::memory_order_relaxed);
     if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
-        g_bind_hotkey_idx.load(std::memory_order_relaxed) < 0) {
+        g_bind_hotkey_idx.load(std::memory_order_relaxed) < 0 &&
+        g_bind_input_act.load(std::memory_order_relaxed) < 0 &&
+        cooldown == 0) {
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) {
             next_tab = (g_active_tab + kNumTabs - 1) % kNumTabs;
         } else if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) {
@@ -1046,12 +1055,17 @@ void draw_menu_ui(SDL_Window* win, VkExtent2D extent) {
         }
         ImGui::EndChild();
         ImGui::PopStyleVar();
-
-        ImGui::Dummy(ImVec2(0, 12.0f * scale));
+    } else if (g_active_tab == 3) {
+        // Input tab: Controller Type + remappable keyboard/controller bindings
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * scale, 14.0f * scale));
         ImGui::BeginChild("##card_controller", ImVec2(0, 0),
                           ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened);
-        draw_section_label("CONTROLLER", scale);
+        draw_section_label("CONTROLLER", scale, true);
+        if (focus_first_item) {
+            ImGui::SetKeyboardFocusHere();
+            if (GImGui) GImGui->NavCursorVisible = true;
+            focus_first_item = false;
+        }
         {
             const float avail = ImGui::GetContentRegionAvail().x;
             const float combo_w = 235.0f * scale;
@@ -1082,7 +1096,113 @@ void draw_menu_ui(SDL_Window* win, VkExtent2D extent) {
         }
         ImGui::EndChild();
         ImGui::PopStyleVar();
-    } else if (g_active_tab == 3) {
+
+        ImGui::Dummy(ImVec2(0, 12.0f * scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * scale, 14.0f * scale));
+        ImGui::BeginChild("##card_input_bindings", ImVec2(0, 0),
+                          ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened);
+        draw_section_label("CONTROLLER & KEYBOARD BINDINGS", scale, true);
+        const int cur_pad_choice = std::clamp(g_pad_style.load(std::memory_order_relaxed), 0, kNumPadStyles - 1);
+        PadStyle active_pad_style = PAD_STYLE_NINTENDO;
+        bool active_pad_swap = false;
+        pad_style_get_wanted(&active_pad_style, &active_pad_swap);
+        const int shown_pad_style = (cur_pad_choice == 0) ? static_cast<int>(active_pad_style) : (cur_pad_choice - 1);
+        const int bind_act = g_bind_input_act.load(std::memory_order_relaxed);
+        const int bind_kind = g_bind_input_kind.load(std::memory_order_relaxed);
+        const float avail_b = ImGui::GetContentRegionAvail().x;
+        const float col_w = 155.0f * scale;
+        const float label_w = std::max(120.0f * scale, avail_b - col_w * 2.0f - 20.0f * scale);
+
+        ImGui::SetWindowFontScale(0.84f);
+        ImGui::TextColored(echo_ui::kTextDim, "Action");
+        ImGui::SameLine(label_w + 10.0f * scale);
+        ImGui::TextColored(echo_ui::kTextDim, "Keyboard");
+        ImGui::SameLine(label_w + col_w + 20.0f * scale);
+        ImGui::TextColored(echo_ui::kTextDim, "Controller");
+        ImGui::SetWindowFontScale(1.0f);
+        echo_ui::draw_row_divider(0.20f);
+        ImGui::Dummy(ImVec2(0, 4.0f * scale));
+
+        for (int a = 0; a < INPUT_ACT_COUNT; ++a) {
+            InputAction act = static_cast<InputAction>(a);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(echo_ui::kText, "%s", input_map_action_label(act));
+
+            // Keyboard column
+            ImGui::SameLine(label_w + 10.0f * scale);
+            const bool wait_key = (bind_act == a && bind_kind == 0);
+            char kb_lbl[64];
+            if (wait_key) {
+                snprintf(kb_lbl, sizeof(kb_lbl), "Press key...##ik_%d", a);
+                ImGui::PushStyleColor(ImGuiCol_Button, echo_ui::kAccent);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.08f, 0.10f, 1.0f));
+            } else {
+                snprintf(kb_lbl, sizeof(kb_lbl), "%s##ik_%d", input_map_key_name(input_map_get_key(act)), a);
+            }
+            if (ImGui::Button(kb_lbl, ImVec2(col_w, 28.0f * scale))) {
+                g_bind_hotkey_idx.store(-1, std::memory_order_release);
+                if (wait_key) {
+                    g_bind_input_act.store(-1, std::memory_order_release);
+                } else {
+                    g_bind_input_kind.store(0, std::memory_order_release);
+                    g_bind_input_act.store(a, std::memory_order_release);
+                }
+            }
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+                input_map_set_key(act, 0);
+                if (wait_key) g_bind_input_act.store(-1, std::memory_order_release);
+            }
+            if (wait_key) ImGui::PopStyleColor(2);
+
+            // Controller column (skip WASD keyboard-only rows)
+            ImGui::SameLine(label_w + col_w + 20.0f * scale);
+            if (a >= INPUT_ACT_MOVE_UP) {
+                ImGui::TextColored(echo_ui::kTextDim, "Left Stick");
+            } else {
+                const bool wait_pad = (bind_act == a && bind_kind == 1);
+                char pb_lbl[64];
+                if (wait_pad) {
+                    snprintf(pb_lbl, sizeof(pb_lbl), "Press button...##ip_%d", a);
+                    ImGui::PushStyleColor(ImGuiCol_Button, echo_ui::kAccent);
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.08f, 0.10f, 1.0f));
+                } else {
+                    snprintf(pb_lbl, sizeof(pb_lbl), "%s##ip_%d",
+                             input_map_pad_name_for_style(input_map_get_pad(act), shown_pad_style), a);
+                }
+                if (ImGui::Button(pb_lbl, ImVec2(col_w, 28.0f * scale))) {
+                    g_bind_hotkey_idx.store(-1, std::memory_order_release);
+                    if (wait_pad) {
+                        g_bind_input_act.store(-1, std::memory_order_release);
+                    } else {
+                        g_bind_input_kind.store(1, std::memory_order_release);
+                        g_bind_input_act.store(a, std::memory_order_release);
+                    }
+                }
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+                    input_map_set_pad(act, INPUT_PAD_UNBOUND);
+                    if (wait_pad) g_bind_input_act.store(-1, std::memory_order_release);
+                }
+                if (wait_pad) ImGui::PopStyleColor(2);
+            }
+            ImGui::Dummy(ImVec2(0, 2.0f * scale));
+        }
+
+        ImGui::Spacing();
+        if (ImGui::Button("Reset Defaults##input_reset", ImVec2(150.0f * scale, 30.0f * scale))) {
+            input_map_reset_defaults();
+            g_bind_input_act.store(-1, std::memory_order_release);
+        }
+        ImGui::SameLine(0.0f, 12.0f * scale);
+        ImGui::SetWindowFontScale(0.84f);
+        ImGui::TextColored(echo_ui::kTextDim, "Click to rebind  •  Right-click to clear  •  Esc cancels");
+        ImGui::SetWindowFontScale(1.0f);
+        if (!input_map_face_buttons_default()) {
+            ImGui::Spacing();
+            draw_desc("Custom A/B/X/Y controller bindings override automatic Nintendo/Xbox face-button swap.");
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+    } else if (g_active_tab == 4) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * scale, 14.0f * scale));
         ImGui::BeginChild("##card_fixes", ImVec2(0, 0),
                           ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened);
@@ -1108,7 +1228,7 @@ void draw_menu_ui(SDL_Window* win, VkExtent2D extent) {
         }
         ImGui::EndChild();
         ImGui::PopStyleVar();
-    } else if (g_active_tab == 4) {
+    } else if (g_active_tab == 5) {
         if (focus_first_item) {
             ImGui::SetKeyboardFocusHere();
             if (GImGui) GImGui->NavCursorVisible = true;
@@ -1542,7 +1662,8 @@ void echo_menu_push_event(const void* sdl_event) {
 }
 
 bool echo_menu_is_binding(void) {
-    return g_bind_hotkey_idx.load(std::memory_order_relaxed) >= 0;
+    return g_bind_hotkey_idx.load(std::memory_order_relaxed) >= 0 ||
+           g_bind_input_act.load(std::memory_order_relaxed) >= 0;
 }
 
 float echo_menu_master_volume(void) {
@@ -2036,6 +2157,38 @@ static bool sdl_key_to_moghub(const SDL_Keysym& ks, char* out, size_t cap) {
 }
 
 static void handle_bind_event(const SDL_Event& ev) {
+    int in_act = g_bind_input_act.load(std::memory_order_relaxed);
+    if (in_act >= 0) {
+        int kind = g_bind_input_kind.load(std::memory_order_relaxed);
+        if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+            if (ev.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+                g_bind_input_act.store(-1, std::memory_order_release);
+                g_bind_cooldown.store(4, std::memory_order_release);
+                return;
+            }
+            if (kind == 0) {
+                input_map_set_key(static_cast<InputAction>(in_act), static_cast<int>(ev.key.keysym.scancode));
+                g_bind_input_act.store(-1, std::memory_order_release);
+                g_bind_cooldown.store(4, std::memory_order_release);
+            }
+        } else if (kind == 1 && ev.type == SDL_CONTROLLERBUTTONDOWN) {
+            input_map_set_pad(static_cast<InputAction>(in_act), static_cast<int>(ev.cbutton.button));
+            g_bind_input_act.store(-1, std::memory_order_release);
+            g_bind_cooldown.store(4, std::memory_order_release);
+        } else if (kind == 1 && ev.type == SDL_CONTROLLERAXISMOTION && ev.caxis.value > 20000) {
+            if (ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) {
+                input_map_set_pad(static_cast<InputAction>(in_act), INPUT_PAD_LT);
+                g_bind_input_act.store(-1, std::memory_order_release);
+                g_bind_cooldown.store(4, std::memory_order_release);
+            } else if (ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
+                input_map_set_pad(static_cast<InputAction>(in_act), INPUT_PAD_RT);
+                g_bind_input_act.store(-1, std::memory_order_release);
+                g_bind_cooldown.store(4, std::memory_order_release);
+            }
+        }
+        return;
+    }
+
     int idx = g_bind_hotkey_idx.load(std::memory_order_relaxed);
     if (idx < 0) return;
 
@@ -2134,7 +2287,8 @@ void record(VkCommandBuffer cmd, VkImage image, VkExtent2D extent, VkFormat form
             events.swap(g_pending_events);
         }
         for (const SDL_Event& ev : events) {
-            if (g_bind_hotkey_idx.load(std::memory_order_relaxed) >= 0 &&
+            if ((g_bind_hotkey_idx.load(std::memory_order_relaxed) >= 0 ||
+                 g_bind_input_act.load(std::memory_order_relaxed) >= 0) &&
                 (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP ||
                  ev.type == SDL_CONTROLLERBUTTONDOWN || ev.type == SDL_CONTROLLERBUTTONUP ||
                  ev.type == SDL_CONTROLLERAXISMOTION)) {
