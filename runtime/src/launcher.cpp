@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -34,6 +35,89 @@ using namespace launcher_build;
 namespace {
 
 enum class Page { MAIN, SETUP, SETTINGS };
+
+struct UpdateCheckState {
+    std::atomic<bool> has_update{false};
+    std::mutex mu;
+    std::string latest_tag;
+};
+
+bool parse_semver(const std::string& raw, int out[3]) {
+    out[0] = out[1] = out[2] = 0;
+    size_t i = 0;
+    if (i < raw.size() && (raw[i] == 'v' || raw[i] == 'V')) ++i;
+    int part = 0;
+    bool any_digit = false;
+    while (i < raw.size() && part < 3) {
+        if (raw[i] >= '0' && raw[i] <= '9') {
+            out[part] = out[part] * 10 + (raw[i] - '0');
+            any_digit = true;
+            ++i;
+        } else if (raw[i] == '.') {
+            ++part;
+            ++i;
+        } else {
+            break;
+        }
+    }
+    return any_digit;
+}
+
+bool is_newer_version(const std::string& remote, const std::string& current) {
+    int r[3], c[3];
+    if (!parse_semver(remote, r) || !parse_semver(current, c)) return false;
+    for (int i = 0; i < 3; ++i) {
+        if (r[i] != c[i]) return r[i] > c[i];
+    }
+    return false;
+}
+
+std::string parse_json_tag_name(const std::string& json) {
+    const std::string key = "\"tag_name\"";
+    size_t pos = json.find(key);
+    if (pos == std::string::npos) return "";
+    pos = json.find(':', pos + key.size());
+    if (pos == std::string::npos) return "";
+    pos = json.find('"', pos + 1);
+    if (pos == std::string::npos) return "";
+    size_t end = json.find('"', pos + 1);
+    if (end == std::string::npos || end <= pos + 1) return "";
+    return json.substr(pos + 1, end - pos - 1);
+}
+
+void start_update_check(std::shared_ptr<UpdateCheckState> st) {
+    const char* cur = ECHO_VERSION;
+    if (!cur || !cur[0] || strcmp(cur, "dev") == 0) return;
+    const char* skip = getenv("ECHO_NO_UPDATE_CHECK");
+    if (skip && skip[0] == '1') return;
+
+    std::thread([st, current = std::string(cur)]() {
+#ifdef _WIN32
+        const char* cmd =
+            "curl.exe -fsSL --proto =https --max-time 5 -H \"User-Agent: echo-recomp\" "
+            "\"https://api.github.com/repos/patrickksmdev/echo-recomp/releases/latest\" 2>NUL";
+#else
+        const char* cmd =
+            "curl -fsSL --proto '=https' --max-time 5 -H 'User-Agent: echo-recomp' "
+            "'https://api.github.com/repos/patrickksmdev/echo-recomp/releases/latest' 2>/dev/null";
+#endif
+        FILE* fp = popen(cmd, "r");
+        if (!fp) return;
+        std::string body;
+        char buf[1024];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), fp)) > 0 && body.size() < 65536) {
+            body.append(buf, n);
+        }
+        pclose(fp);
+        std::string tag = parse_json_tag_name(body);
+        if (!tag.empty() && is_newer_version(tag, current)) {
+            std::lock_guard<std::mutex> lk(st->mu);
+            st->latest_tag = tag;
+            st->has_update.store(true, std::memory_order_release);
+        }
+    }).detach();
+}
 
 struct ResPreset {
     const char* label;
@@ -1132,6 +1216,8 @@ extern "C" bool echo_run_launcher(const char* initial_game_dir, const char* reas
     Page page = initial_lib_present ? Page::MAIN : Page::SETUP;
     BuildState state;
     if (reason && reason[0]) state.append(std::string(reason) + "\n");
+    auto update_state = std::make_shared<UpdateCheckState>();
+    start_update_check(update_state);
 
     float last_scale = 0.0f;
     bool quit = false;
@@ -1218,6 +1304,18 @@ extern "C" bool echo_run_launcher(const char* initial_game_dir, const char* reas
             ImGui::SameLine(0.0f, 10.0f * scale);
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 1.0f * scale);
             echo_ui::draw_badge(ECHO_VERSION, IM_COL32(238, 190, 82, 38), IM_COL32(246, 204, 112, 245), scale, 0.80f);
+            if (update_state->has_update.load(std::memory_order_acquire)) {
+                std::string tag;
+                {
+                    std::lock_guard<std::mutex> lk(update_state->mu);
+                    tag = update_state->latest_tag;
+                }
+                if (!tag.empty()) {
+                    ImGui::SameLine(0.0f, 8.0f * scale);
+                    std::string badge = "Update: " + tag;
+                    echo_ui::draw_badge(badge.c_str(), IM_COL32(89, 214, 143, 38), IM_COL32(120, 232, 168, 255), scale, 0.78f);
+                }
+            }
             ImGui::Dummy(ImVec2(0, 26.0f * scale));
 
             echo_ui::push_bold(fonts);
