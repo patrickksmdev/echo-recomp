@@ -22,6 +22,8 @@ Guidelines and invariants for AI coding agents working in this repository.
   - Keep `ECHO_UE4SS=0`, `ECHO_PLUGINS=0`, `ECHO_PATCHES=0`, and `ECHO_NO_SAVE_BACKUP=1` working as safety kill-switches.
   - Preserve automatic rotating save backups (`$NIER_DATA/saves_backup/YYYYMMDD_HHMMSS/`, last 5) and strict original-byte verification in `patch_loader.c`.
 - **Keep cross-platform builds clean:** Keep guest `long` and `off_t` at 64 bits on all hosts and avoid breaking either Linux or Windows compilation.
+- **Keep ABIs backwards-compatible:** Do not remove or reorder fields in `runtime/src/echo_plugin.h` (`ECHO_PLUGIN_ABI`) or `runtime/src/gamelib.h` (`ECHO_GAMELIB_ABI`) without bumping the ABI version.
+- **Know when `libecho_game` must be rebuilt:** Changes to `tools/gen.py` or code-gen hooks do not take effect until `libecho_game.so` / `echo_game.dll` is regenerated and rebuilt (not just `cmake --build` on the host binary).
 
 ## Documentation Workflow
 Keep committed repository docs (`STATUS.md`, `CHANGELOG.md`, `README.md`, `AGENTS.md`) and commit messages in **English**. Keep each file strictly scoped to one role to prevent drift:
