@@ -11756,6 +11756,26 @@ void Executor::dispatch(const cmd::Dispatch& v) {
         textures.push_back(b);
     }
 
+    // Compute texel buffers declared float but bound as 8/16-bit integer (e.g. UE5's R16_UINT light grid in
+    // cs_imgbuf2_120): translate an integer variant matching the fragment-stage path so Vulkan doesn't see a numeric-type
+    // mismatch (VUID-vkCmdDispatch-format-07753).
+    if (!integer_off_) {
+        uint64_t int_buffers = 0;
+        for (size_t i = 0; i < cs->shader.resources.size() && i < 64; i++) {
+            const Resource& r = cs->shader.resources[i];
+            if ((r.kind != Resource::TextureBuffer && r.kind != Resource::ImageBuffer) || r.is_integer) continue;
+            uint64_t address = 0, size = 0;
+            VkFormat f = VK_FORMAT_UNDEFINED;
+            if (!texel_range(Stage::Compute, *cs, r, &address, &size, &f)) continue;
+            const bool wide = f == VK_FORMAT_R32_UINT || f == VK_FORMAT_R32_SINT || f == VK_FORMAT_R32G32_UINT ||
+                              f == VK_FORMAT_R32G32_SINT || f == VK_FORMAT_R32G32B32A32_UINT || f == VK_FORMAT_R32G32B32A32_SINT;
+            if (!wide && (unsigned_color_format(f) || signed_color_format(f))) int_buffers |= uint64_t{1} << i;
+        }
+        if (int_buffers) {
+            if (const ProgramStage* iv = integer_variant(*cs, 0, 0, int_buffers)) cs = const_cast<ProgramStage*>(iv);
+        }
+    }
+
     const ProgramStage* stages[kStages] = {};
     stages[S] = cs;
     // Arrays bindless (set 1): las sondas de reflexión que mezcla el compute 140589 (c6[0xc83c], sampler 263).
