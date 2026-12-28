@@ -40,6 +40,11 @@ int ue4ss_get_fname_at(uint64_t addr, char *out, size_t cap);
 uint64_t ue4ss_find_property(uint64_t ustruct, const char *prop_name);
 uint64_t ue4ss_find_function(uint64_t uclass, const char *func_name);
 
+/* MVP runtime UDataTable scalar override loader (CSV: RowName,Field1,Field2,...).
+ * Supports Bool/Byte/Enum/Int8/Int16/UInt16/Int/UInt32/Int64/UInt64/Float/Double.
+ * Only modifies existing rows; safe with or without LuaJIT. Returns fields updated. */
+int ue4ss_apply_datatable_csv(uint64_t dt, const char *csv_path);
+
 #ifdef __cplusplus
 }
 #endif

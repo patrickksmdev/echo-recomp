@@ -17,6 +17,7 @@
 
 /* hle_nn_fs.c: false for a mod switched off in the F1 menu */
 bool echo_fs_mod_name_enabled(const char *name);
+const char *echo_fs_mods_dir(void);
 
 volatile int g_ue4ss_hook_active = 0;
 volatile int g_ue4ss_native_hook_count = 0;
@@ -2709,9 +2710,269 @@ static int ue4ss_has_enabled_lua_mod(void) {
     return 0;
 }
 
+static int dt_tbitarray_get(uint64_t bitarr_addr, int32_t idx, int32_t num_bits) {
+    if (idx < 0 || idx >= num_bits) return 0;
+    uint64_t sec_ptr = *(const uint64_t *)(uintptr_t)(bitarr_addr + 0x10ull);
+    const uint32_t *words = ue5_data_ptr_ok(sec_ptr)
+        ? (const uint32_t *)(uintptr_t)sec_ptr
+        : (const uint32_t *)(uintptr_t)bitarr_addr;
+    return (int)((words[idx >> 5] >> (idx & 31)) & 1u);
+}
+
+static char *dt_trim_ws(char *s) {
+    while (*s && (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')) s++;
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) {
+        s[--n] = '\0';
+    }
+    return s;
+}
+
+static int dt_split_csv_line(char *line, char **cols, int max_cols) {
+    int count = 0;
+    char *p = line;
+    while (*p && count < max_cols) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '"') {
+            p++;
+            cols[count++] = p;
+            while (*p && *p != '"') p++;
+            if (*p == '"') *p++ = '\0';
+            while (*p && *p != ',') p++;
+            if (*p == ',') *p++ = '\0';
+        } else {
+            cols[count++] = p;
+            char *comma = strchr(p, ',');
+            if (!comma) {
+                dt_trim_ws(cols[count - 1]);
+                break;
+            }
+            *comma = '\0';
+            dt_trim_ws(cols[count - 1]);
+            p = comma + 1;
+        }
+    }
+    return count;
+}
+
+static int dt_write_scalar_prop(uint64_t prop, uint64_t addr, const char *val) {
+    if (!val || !val[0] || !ue5_ptr_ok(prop) || !ue5_data_ptr_ok(addr)) return 0;
+    char pcls[128] = {0};
+    ue5_field_class_name(prop, pcls, sizeof(pcls));
+    if (strcmp(pcls, "BoolProperty") == 0) {
+        int b = (strcasecmp(val, "true") == 0 || strcmp(val, "1") == 0 || strcasecmp(val, "yes") == 0);
+        if (!b && strcasecmp(val, "false") != 0 && strcmp(val, "0") != 0 && strcasecmp(val, "no") != 0) {
+            return 0;
+        }
+        uint8_t byte_off = *(const uint8_t *)(uintptr_t)(prop + FBOOL_BYTEOFFSET_OFF);
+        uint8_t mask = *(const uint8_t *)(uintptr_t)(prop + FBOOL_FIELDMASK_OFF);
+        if (mask == 0) mask = 1u;
+        uint8_t *p = (uint8_t *)(uintptr_t)(addr + byte_off);
+        if (b) *p |= mask;
+        else *p &= (uint8_t)(~mask);
+        return 1;
+    }
+    char *end = NULL;
+    if (strcmp(pcls, "ByteProperty") == 0 || strcmp(pcls, "EnumProperty") == 0) {
+        unsigned long v = strtoul(val, &end, 0);
+        if (end == val) return 0;
+        *(uint8_t *)(uintptr_t)addr = (uint8_t)v;
+        return 1;
+    } else if (strcmp(pcls, "Int8Property") == 0) {
+        long v = strtol(val, &end, 0);
+        if (end == val) return 0;
+        *(int8_t *)(uintptr_t)addr = (int8_t)v;
+        return 1;
+    } else if (strcmp(pcls, "Int16Property") == 0) {
+        long v = strtol(val, &end, 0);
+        if (end == val) return 0;
+        *(int16_t *)(uintptr_t)addr = (int16_t)v;
+        return 1;
+    } else if (strcmp(pcls, "UInt16Property") == 0) {
+        unsigned long v = strtoul(val, &end, 0);
+        if (end == val) return 0;
+        *(uint16_t *)(uintptr_t)addr = (uint16_t)v;
+        return 1;
+    } else if (strcmp(pcls, "IntProperty") == 0) {
+        long v = strtol(val, &end, 0);
+        if (end == val) return 0;
+        *(int32_t *)(uintptr_t)addr = (int32_t)v;
+        return 1;
+    } else if (strcmp(pcls, "UInt32Property") == 0) {
+        unsigned long v = strtoul(val, &end, 0);
+        if (end == val) return 0;
+        *(uint32_t *)(uintptr_t)addr = (uint32_t)v;
+        return 1;
+    } else if (strcmp(pcls, "Int64Property") == 0) {
+        long long v = strtoll(val, &end, 0);
+        if (end == val) return 0;
+        *(int64_t *)(uintptr_t)addr = (int64_t)v;
+        return 1;
+    } else if (strcmp(pcls, "UInt64Property") == 0) {
+        unsigned long long v = strtoull(val, &end, 0);
+        if (end == val) return 0;
+        *(uint64_t *)(uintptr_t)addr = (uint64_t)v;
+        return 1;
+    } else if (strcmp(pcls, "FloatProperty") == 0) {
+        float f = strtof(val, &end);
+        if (end == val) return 0;
+        memcpy((void *)(uintptr_t)addr, &f, sizeof(f));
+        return 1;
+    } else if (strcmp(pcls, "DoubleProperty") == 0) {
+        double d = strtod(val, &end);
+        if (end == val) return 0;
+        memcpy((void *)(uintptr_t)addr, &d, sizeof(d));
+        return 1;
+    }
+    return 0;
+}
+
+int ue4ss_apply_datatable_csv(uint64_t dt, const char *csv_path) {
+    if (!csv_path || !ue5_ptr_ok(dt) || !ue5_is_a(dt, "DataTable")) return 0;
+    uint64_t row_struct = *(const uint64_t *)(uintptr_t)(dt + 0x28ull);
+    if (!ue5_ptr_ok(row_struct)) return 0;
+
+    uint64_t map_addr = dt + 0x30ull;
+    uint64_t data = *(const uint64_t *)(uintptr_t)map_addr;
+    int32_t array_num = *(const int32_t *)(uintptr_t)(map_addr + 8ull);
+    if (!ue5_data_ptr_ok(data) || array_num <= 0 || array_num > 65536) return 0;
+
+    uint64_t alloc_flags = map_addr + 0x10ull;
+    int32_t num_bits = *(const int32_t *)(uintptr_t)(alloc_flags + 0x18ull);
+    if (num_bits <= 0 || num_bits > 262144) num_bits = array_num;
+
+    FILE *f = fopen(csv_path, "rb");
+    if (!f) return 0;
+
+    char line[4096];
+    if (!fgets(line, sizeof(line), f)) {
+        fclose(f);
+        return 0;
+    }
+    char *headers[64];
+    int ncols = dt_split_csv_line(line, headers, 64);
+    if (ncols < 2) {
+        fclose(f);
+        return 0;
+    }
+    uint64_t props[64] = {0};
+    int32_t offs[64] = {0};
+    for (int c = 1; c < ncols; c++) {
+        uint64_t p = ue5_find_property(row_struct, headers[c]);
+        if (p) {
+            props[c] = p;
+            offs[c] = *(const int32_t *)(uintptr_t)(p + FPROP_OFFSET_OFF);
+        }
+    }
+
+    int updated = 0;
+    while (fgets(line, sizeof(line), f)) {
+        char *trimmed = dt_trim_ws(line);
+        if (!*trimmed || *trimmed == '#' || *trimmed == ';') continue;
+        char *vals[64];
+        int nvals = dt_split_csv_line(trimmed, vals, 64);
+        if (nvals < 2 || !vals[0][0]) continue;
+
+        uint64_t row_ptr = 0;
+        for (int32_t i = 0; i < array_num; i++) {
+            if (!dt_tbitarray_get(alloc_flags, i, num_bits)) continue;
+            uint64_t elem = data + (uint64_t)i * 0x18ull;
+            char rname[128] = {0};
+            if (ue5_decode_fname_at(elem, rname, sizeof(rname)) && strcmp(rname, vals[0]) == 0) {
+                row_ptr = *(const uint64_t *)(uintptr_t)(elem + 8ull);
+                break;
+            }
+        }
+        if (!ue5_data_ptr_ok(row_ptr)) continue;
+        for (int c = 1; c < ncols && c < nvals; c++) {
+            if (!props[c]) continue;
+            if (dt_write_scalar_prop(props[c], row_ptr + (uint64_t)offs[c], vals[c])) {
+                updated++;
+            }
+        }
+    }
+    fclose(f);
+    return updated;
+}
+
+static int ue4ss_has_datatable_overrides(void) {
+    const char *mods = echo_fs_mods_dir();
+    if (!mods || !mods[0]) return 0;
+    DIR *d = opendir(mods);
+    if (!d) return 0;
+    struct dirent *de;
+    int found = 0;
+    while ((de = readdir(d)) != NULL && !found) {
+        if (de->d_name[0] == '.' || strcasecmp(de->d_name, "shared") == 0) continue;
+        if (!echo_fs_mod_name_enabled(de->d_name)) continue;
+        char dtdir[1200];
+        snprintf(dtdir, sizeof(dtdir), "%s/%s/datatables", mods, de->d_name);
+        struct stat st;
+        if (stat(dtdir, &st) == 0 && S_ISDIR(st.st_mode)) {
+            found = 1;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+static int ue4ss_apply_datatable_overrides_once(void) {
+    const char *mods = echo_fs_mods_dir();
+    if (!mods || !mods[0]) return 0;
+    uint64_t objects = *(const uint64_t *)(uintptr_t)(UE5_GUOBJECTARRAY + 0x10ull);
+    int32_t num_elems = *(const int32_t *)(uintptr_t)(UE5_GUOBJECTARRAY + 0x24ull);
+    if (!ue5_ptr_ok(objects) || num_elems <= 0) return 0;
+
+    DIR *d = opendir(mods);
+    if (!d) return 0;
+    int total_updated = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.' || strcasecmp(de->d_name, "shared") == 0) continue;
+        if (!echo_fs_mod_name_enabled(de->d_name)) continue;
+        char dtdir[1200];
+        snprintf(dtdir, sizeof(dtdir), "%s/%s/datatables", mods, de->d_name);
+        DIR *dd = opendir(dtdir);
+        if (!dd) continue;
+        struct dirent *fe;
+        while ((fe = readdir(dd)) != NULL) {
+            if (fe->d_name[0] == '.') continue;
+            size_t flen = strlen(fe->d_name);
+            if (flen <= 4 || strcasecmp(fe->d_name + flen - 4, ".csv") != 0) continue;
+            char dt_name[256];
+            size_t nlen = (flen - 4 < sizeof(dt_name) - 1) ? (flen - 4) : (sizeof(dt_name) - 1);
+            memcpy(dt_name, fe->d_name, nlen);
+            dt_name[nlen] = '\0';
+            char full[1500];
+            snprintf(full, sizeof(full), "%s/%s", dtdir, fe->d_name);
+
+            for (int32_t i = 0; i < num_elems; i++) {
+                uint64_t chunk = *(const uint64_t *)(uintptr_t)(objects + (uint64_t)(i >> 16) * 8ull);
+                if (!ue5_ptr_ok(chunk)) continue;
+                uint64_t item = chunk + (uint64_t)(i & 0xffff) * 0x18ull;
+                uint64_t obj = *(const uint64_t *)(uintptr_t)item;
+                if (!ue5_ptr_ok(obj)) continue;
+                char oname[256] = {0};
+                if (!ue5_obj_name(obj, oname, sizeof(oname)) || strcmp(oname, dt_name) != 0) continue;
+                if (!ue5_is_a(obj, "DataTable")) continue;
+                int u = ue4ss_apply_datatable_csv(obj, full);
+                if (u > 0) {
+                    LOG("[datatable] %s/%s -> %s: updated %d field(s)\n",
+                        de->d_name, fe->d_name, dt_name, u);
+                    total_updated += u;
+                }
+            }
+        }
+        closedir(dd);
+    }
+    closedir(d);
+    return total_updated;
+}
+
 void ue4ss_mini_tick(uint64_t t_ns) {
     static int probe_en = -1, probe_done = 0;
     static int ue4ss_en = -1, ue4ss_done = 0;
+    static int dt_en = -1, dt_done = 0;
     static uint64_t last_try_ns = 0;
 
     if (probe_en < 0) {
@@ -2727,7 +2988,10 @@ void ue4ss_mini_tick(uint64_t t_ns) {
             ue4ss_en = ((tr && tr[0] == '1') || ue4ss_has_enabled_lua_mod()) ? 1 : 0;
         }
     }
-    if ((!probe_en || probe_done) && (!ue4ss_en || ue4ss_done)) return;
+    if (dt_en < 0) {
+        dt_en = ue4ss_has_datatable_overrides();
+    }
+    if ((!probe_en || probe_done) && (!ue4ss_en || ue4ss_done) && (!dt_en || dt_done)) return;
     if (t_ns - last_try_ns < 2000000000ull) return;
     last_try_ns = t_ns;
 
@@ -2739,6 +3003,10 @@ void ue4ss_mini_tick(uint64_t t_ns) {
     if (probe_en && !probe_done) {
         ue5_run_probe();
         probe_done = 1;
+    }
+    if (dt_en && !dt_done) {
+        ue4ss_apply_datatable_overrides_once();
+        dt_done = 1;
     }
     if (ue4ss_en && !ue4ss_done) {
 #ifdef ECHO_HAVE_LUAJIT
