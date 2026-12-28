@@ -1257,7 +1257,8 @@ static int l_ufunc_call(lua_State *L) {
     g_in_lua = prev_in;
 
     /* On Switch, nn::hid::GetKeyboardState is stubbed so UE5's IsInputKeyDown never sees
-     * desktop keyboard keys. Supplement it with SDL_GetKeyboardState for keyboard FKey names. */
+     * desktop keyboard keys. Supplement it with SDL_GetKeyboardState for keyboard FKey names
+     * and SDL_GameController state for Gamepad_* FKey names. */
     if (parms && ret_prop && ret_off != 0xffffu && ret_off < parms_size && parms_size >= 8) {
         char fn_key[64] = {0};
         if (ue5_obj_name(fd->func, fn_key, sizeof(fn_key)) && strcmp(fn_key, "IsInputKeyDown") == 0) {
@@ -1268,6 +1269,11 @@ static int l_ufunc_call(lua_State *L) {
                     int nkeys = 0;
                     const uint8_t *ks = SDL_GetKeyboardState(&nkeys);
                     if (ks && sc < nkeys && ks[sc]) {
+                        parms[ret_off] = 1u;
+                    }
+                } else if (strncmp(kname, "Gamepad_", 8) == 0) {
+                    extern bool echo_hid_is_gamepad_key_down(const char *ue_key_name);
+                    if (echo_hid_is_gamepad_key_down(kname)) {
                         parms[ret_off] = 1u;
                     }
                 }

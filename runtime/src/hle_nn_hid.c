@@ -80,6 +80,7 @@ static int32_t clamp_axis(int32_t v) {
 extern void hle_vi_toggle_fullscreen(void);
 extern void hle_vi_run_requests(void);
 extern bool echo_menu_is_open(void);
+extern bool echo_menu_is_binding(void);
 extern void echo_menu_toggle(void);
 extern void echo_menu_close(void);
 extern void echo_menu_push_event(const void *sdl_event);
@@ -101,6 +102,34 @@ static PadKind pad_kind(void) {
     default:
         return PAD_KIND_OTHER;
     }
+}
+
+bool echo_hid_is_gamepad_key_down(const char *ue_key_name) {
+    if (!ue_key_name || strncmp(ue_key_name, "Gamepad_", 8) != 0 || echo_menu_is_open()) return false;
+    bool down = false;
+    pthread_mutex_lock(&g_hid_mu);
+    if (g_pad && SDL_GameControllerGetAttached(g_pad)) {
+        const char *k = ue_key_name + 8;
+        if (strcmp(k, "FaceButton_Bottom") == 0)     down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_A) != 0;
+        else if (strcmp(k, "FaceButton_Right") == 0) down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_B) != 0;
+        else if (strcmp(k, "FaceButton_Left") == 0)  down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_X) != 0;
+        else if (strcmp(k, "FaceButton_Top") == 0)   down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_Y) != 0;
+        else if (strcmp(k, "LeftShoulder") == 0)     down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) != 0;
+        else if (strcmp(k, "RightShoulder") == 0)    down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) != 0;
+        else if (strcmp(k, "LeftThumbstick") == 0)   down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_LEFTSTICK) != 0;
+        else if (strcmp(k, "RightThumbstick") == 0)  down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_RIGHTSTICK) != 0;
+        else if (strcmp(k, "Special_Left") == 0)     down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_BACK) != 0 ||
+                                                            SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_TOUCHPAD) != 0;
+        else if (strcmp(k, "Special_Right") == 0)    down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_START) != 0;
+        else if (strcmp(k, "DPad_Up") == 0)          down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_UP) != 0;
+        else if (strcmp(k, "DPad_Down") == 0)        down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN) != 0;
+        else if (strcmp(k, "DPad_Left") == 0)        down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT) != 0;
+        else if (strcmp(k, "DPad_Right") == 0)       down = SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) != 0;
+        else if (strcmp(k, "LeftTrigger") == 0)      down = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8000;
+        else if (strcmp(k, "RightTrigger") == 0)     down = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8000;
+    }
+    pthread_mutex_unlock(&g_hid_mu);
+    return down;
 }
 
 static void request_clean_exit(const char *reason) {
@@ -146,7 +175,11 @@ static void hid_poll_locked(void) {
             echo_menu_toggle();
         } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat && ev.key.keysym.scancode == SDL_SCANCODE_ESCAPE &&
                    echo_menu_is_open()) {
-            echo_menu_close();
+            if (echo_menu_is_binding()) {
+                echo_menu_push_event(&ev);
+            } else {
+                echo_menu_close();
+            }
         } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat && !echo_menu_is_open()) {
             ue4ss_on_key_down((int)ev.key.keysym.scancode, (uint16_t)ev.key.keysym.mod);
         } else if (echo_menu_is_open()) {

@@ -50,11 +50,21 @@ bool echo_fs_mod_enabled(int index);
 int echo_fs_mod_kind(int index);
 void echo_fs_mod_set_enabled(int index, bool enabled);
 void echo_fs_reload_mods(void);
+void echo_fs_hotkeys_reload(void);
+int echo_fs_hotkey_count(void);
+const char* echo_fs_hotkey_mod(int index);
+const char* echo_fs_hotkey_section(int index);
+const char* echo_fs_hotkey_key(int index);
+const char* echo_fs_hotkey_value(int index);
+void echo_fs_hotkey_set(int index, const char* value);
 }
 
 namespace {
 
 std::atomic<bool> g_open{false};
+std::atomic<int> g_bind_hotkey_idx{-1};
+std::vector<std::string> g_bind_pad_seq;
+uint64_t g_bind_pad_held_mask = 0;
 std::atomic<bool> g_focus_content_pending{false};
 bool g_focus_footer_pending = false;
 bool g_restore_content_nav_pending = false;
@@ -660,7 +670,8 @@ void draw_menu_ui(SDL_Window* win, VkExtent2D extent) {
 
     constexpr int kNumTabs = 5;
     int next_tab = g_active_tab;
-    if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+    if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+        g_bind_hotkey_idx.load(std::memory_order_relaxed) < 0) {
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) {
             next_tab = (g_active_tab + kNumTabs - 1) % kNumTabs;
         } else if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) {
@@ -1219,6 +1230,114 @@ void draw_menu_ui(SDL_Window* win, VkExtent2D extent) {
             ImGui::PopStyleVar();
         }
 
+        // MogHub plugin hotkeys card (auto-discovered *Key entries from <mod>/config.ini)
+        const int hk_count = echo_fs_hotkey_count();
+        if (hk_count > 0) {
+            ImGui::Dummy(ImVec2(0, 12.0f * scale));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * scale, 14.0f * scale));
+            ImGui::BeginChild("##card_mods_hotkeys", ImVec2(0, 0),
+                              ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened);
+            char hk_title[80];
+            snprintf(hk_title, sizeof(hk_title), "MOD HOTKEYS (%d)", hk_count);
+            draw_section_label(hk_title, scale, true);
+            const int active_bind = g_bind_hotkey_idx.load(std::memory_order_relaxed);
+            std::string prev_mod;
+            for (int hi = 0; hi < hk_count; ++hi) {
+                const char* mod_name = echo_fs_hotkey_mod(hi);
+                const char* raw_key = echo_fs_hotkey_key(hi);
+                const char* cur_val = echo_fs_hotkey_value(hi);
+                if (prev_mod != mod_name) {
+                    if (!prev_mod.empty()) ImGui::Dummy(ImVec2(0, 4.0f * scale));
+                    ImGui::SetWindowFontScale(0.84f);
+                    ImGui::TextColored(echo_ui::kAccent, "%s", mod_name);
+                    ImGui::SetWindowFontScale(1.0f);
+                    prev_mod = mod_name;
+                }
+                // Format key name: strip trailing "Key" and split camelCase (e.g. AutoBattlePadKey -> Auto Battle Pad)
+                std::string label;
+                size_t rlen = strlen(raw_key);
+                if (rlen > 3) rlen -= 3;
+                for (size_t ci = 0; ci < rlen; ++ci) {
+                    char ch = raw_key[ci];
+                    if (ci > 0 && std::isupper(static_cast<unsigned char>(ch)) &&
+                        (std::islower(static_cast<unsigned char>(raw_key[ci - 1])) ||
+                         (ci + 1 < rlen && std::islower(static_cast<unsigned char>(raw_key[ci + 1]))))) {
+                        label.push_back(' ');
+                    }
+                    label.push_back(ch);
+                }
+
+                const bool is_listening = (active_bind == hi);
+                const bool is_conflict = (cur_val && (strcasecmp(cur_val, "PAD_SELECT+PAD_START") == 0 ||
+                                                      strcasecmp(cur_val, "PAD_START+PAD_SELECT") == 0));
+                const float avail = ImGui::GetContentRegionAvail().x;
+                const float clear_w = 64.0f * scale;
+                const float bind_w = is_listening ? 190.0f * scale : 150.0f * scale;
+                const float left_w = std::max(120.0f * scale, avail - bind_w - clear_w - 16.0f * scale);
+                float row_y = ImGui::GetCursorPosY();
+                std::string desc = is_conflict
+                    ? "Conflicts with F1 menu toggle (Select+Start)."
+                    : "Applies after restarting the game.";
+                echo_ui::draw_setting_label_col(label.c_str(), desc.c_str(), hi == 0, g_fonts, left_w, scale);
+                float row_end_y = ImGui::GetCursorPosY();
+
+                ImGui::SameLine(0.0f, 8.0f * scale);
+                ImGui::SetCursorPosY(row_y + 2.0f * scale);
+                char btn_label[96];
+                if (is_listening) {
+                    if (!g_bind_pad_seq.empty()) {
+                        std::string live;
+                        for (size_t si = 0; si < g_bind_pad_seq.size(); ++si) {
+                            if (si > 0) live += '+';
+                            live += g_bind_pad_seq[si];
+                        }
+                        snprintf(btn_label, sizeof(btn_label), "%s...##hk_b_%d", live.c_str(), hi);
+                    } else {
+                        snprintf(btn_label, sizeof(btn_label), "Press key/pad...##hk_b_%d", hi);
+                    }
+                    ImGui::PushStyleColor(ImGuiCol_Button, echo_ui::kAccent);
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.08f, 0.10f, 1.0f));
+                } else {
+                    const char* shown = (cur_val && cur_val[0]) ? cur_val : "NONE";
+                    snprintf(btn_label, sizeof(btn_label), "%s##hk_b_%d", shown, hi);
+                }
+                if (ImGui::Button(btn_label, ImVec2(bind_w, 30.0f * scale))) {
+                    if (is_listening) {
+                        g_bind_hotkey_idx.store(-1, std::memory_order_release);
+                        g_bind_pad_seq.clear();
+                        g_bind_pad_held_mask = 0;
+                    } else {
+                        g_bind_hotkey_idx.store(hi, std::memory_order_release);
+                        g_bind_pad_seq.clear();
+                        g_bind_pad_held_mask = 0;
+                    }
+                }
+                if (is_listening) ImGui::PopStyleColor(2);
+
+                ImGui::SameLine(0.0f, 8.0f * scale);
+                char clr_id[32];
+                snprintf(clr_id, sizeof(clr_id), "Clear##hk_c_%d", hi);
+                if (ImGui::Button(clr_id, ImVec2(clear_w, 30.0f * scale))) {
+                    echo_fs_hotkey_set(hi, "NONE");
+                    if (is_listening) {
+                        g_bind_hotkey_idx.store(-1, std::memory_order_release);
+                        g_bind_pad_seq.clear();
+                        g_bind_pad_held_mask = 0;
+                    }
+                }
+                ImGui::SetCursorPosY(std::max(row_end_y, ImGui::GetCursorPosY()));
+                if (hi + 1 < hk_count && prev_mod == echo_fs_hotkey_mod(hi + 1)) {
+                    ImGui::Spacing();
+                }
+            }
+            if (active_bind >= 0) {
+                ImGui::Spacing();
+                draw_desc("Press a keyboard key (with optional Ctrl/Shift/Alt) or hold+press a controller combo, then release. Press Esc to cancel.");
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar();
+        }
+
         if (count > 0) {
             ImGui::Spacing();
             draw_desc("Mods load in alphabetical order (later mods override earlier ones on file conflicts). Restart the game to apply changes.");
@@ -1420,6 +1539,10 @@ void echo_menu_push_event(const void* sdl_event) {
     if (g_pending_events.size() < 256) {
         g_pending_events.push_back(*static_cast<const SDL_Event*>(sdl_event));
     }
+}
+
+bool echo_menu_is_binding(void) {
+    return g_bind_hotkey_idx.load(std::memory_order_relaxed) >= 0;
 }
 
 float echo_menu_master_volume(void) {
@@ -1863,6 +1986,125 @@ void draw_perf_overlay(VkContext* vk_ctx, VkExtent2D extent) {
     ImGui::PopStyleVar(3);
 }
 
+static const char* sdl_pad_btn_to_moghub(int button) {
+    switch (button) {
+    case SDL_CONTROLLER_BUTTON_A:             return "PAD_A";
+    case SDL_CONTROLLER_BUTTON_B:             return "PAD_B";
+    case SDL_CONTROLLER_BUTTON_X:             return "PAD_X";
+    case SDL_CONTROLLER_BUTTON_Y:             return "PAD_Y";
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:  return "PAD_LB";
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return "PAD_RB";
+    case SDL_CONTROLLER_BUTTON_LEFTSTICK:     return "PAD_L3";
+    case SDL_CONTROLLER_BUTTON_RIGHTSTICK:    return "PAD_R3";
+    case SDL_CONTROLLER_BUTTON_BACK:          return "PAD_SELECT";
+    case SDL_CONTROLLER_BUTTON_START:         return "PAD_START";
+    case SDL_CONTROLLER_BUTTON_DPAD_UP:       return "PAD_UP";
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:     return "PAD_DOWN";
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:     return "PAD_LEFT";
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:    return "PAD_RIGHT";
+    default: return nullptr;
+    }
+}
+
+static bool sdl_key_to_moghub(const SDL_Keysym& ks, char* out, size_t cap) {
+    SDL_Scancode sc = ks.scancode;
+    if (sc == SDL_SCANCODE_LCTRL || sc == SDL_SCANCODE_RCTRL ||
+        sc == SDL_SCANCODE_LSHIFT || sc == SDL_SCANCODE_RSHIFT ||
+        sc == SDL_SCANCODE_LALT || sc == SDL_SCANCODE_RALT ||
+        sc == SDL_SCANCODE_LGUI || sc == SDL_SCANCODE_RGUI) {
+        return false;
+    }
+    char key[16] = "";
+    if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z) {
+        snprintf(key, sizeof(key), "%c", 'A' + (sc - SDL_SCANCODE_A));
+    } else if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_9) {
+        snprintf(key, sizeof(key), "%c", '1' + (sc - SDL_SCANCODE_1));
+    } else if (sc == SDL_SCANCODE_0) {
+        snprintf(key, sizeof(key), "0");
+    } else if (sc >= SDL_SCANCODE_F1 && sc <= SDL_SCANCODE_F12) {
+        snprintf(key, sizeof(key), "F%d", 1 + (sc - SDL_SCANCODE_F1));
+    } else {
+        return false;
+    }
+    std::string spec;
+    if (ks.mod & KMOD_CTRL)  spec += "CTRL+";
+    if (ks.mod & KMOD_SHIFT) spec += "SHIFT+";
+    if (ks.mod & KMOD_ALT)   spec += "ALT+";
+    spec += key;
+    snprintf(out, cap, "%s", spec.c_str());
+    return true;
+}
+
+static void handle_bind_event(const SDL_Event& ev) {
+    int idx = g_bind_hotkey_idx.load(std::memory_order_relaxed);
+    if (idx < 0) return;
+
+    if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+        if (ev.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+            g_bind_hotkey_idx.store(-1, std::memory_order_release);
+            g_bind_pad_seq.clear();
+            g_bind_pad_held_mask = 0;
+            return;
+        }
+        char spec[64];
+        if (sdl_key_to_moghub(ev.key.keysym, spec, sizeof(spec))) {
+            echo_fs_hotkey_set(idx, spec);
+            g_bind_hotkey_idx.store(-1, std::memory_order_release);
+            g_bind_pad_seq.clear();
+            g_bind_pad_held_mask = 0;
+        }
+    } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+        const char* tok = sdl_pad_btn_to_moghub(ev.cbutton.button);
+        if (tok && ev.cbutton.button < 32) {
+            uint64_t bit = 1ull << ev.cbutton.button;
+            if (!(g_bind_pad_held_mask & bit)) {
+                g_bind_pad_held_mask |= bit;
+                if (g_bind_pad_seq.size() < 4) {
+                    g_bind_pad_seq.emplace_back(tok);
+                }
+            }
+        }
+    } else if (ev.type == SDL_CONTROLLERBUTTONUP) {
+        if (ev.cbutton.button < 32) {
+            g_bind_pad_held_mask &= ~(1ull << ev.cbutton.button);
+        }
+        if (g_bind_pad_held_mask == 0 && !g_bind_pad_seq.empty()) {
+            std::string spec;
+            for (size_t i = 0; i < g_bind_pad_seq.size(); ++i) {
+                if (i > 0) spec += '+';
+                spec += g_bind_pad_seq[i];
+            }
+            echo_fs_hotkey_set(idx, spec.c_str());
+            g_bind_hotkey_idx.store(-1, std::memory_order_release);
+            g_bind_pad_seq.clear();
+        }
+    } else if (ev.type == SDL_CONTROLLERAXISMOTION) {
+        if (ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
+            int bit_idx = (ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) ? 40 : 41;
+            const char* tok = (ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) ? "PAD_LT" : "PAD_RT";
+            uint64_t bit = 1ull << bit_idx;
+            if (ev.caxis.value > 16000 && !(g_bind_pad_held_mask & bit)) {
+                g_bind_pad_held_mask |= bit;
+                if (g_bind_pad_seq.size() < 4) {
+                    g_bind_pad_seq.emplace_back(tok);
+                }
+            } else if (ev.caxis.value < 8000 && (g_bind_pad_held_mask & bit)) {
+                g_bind_pad_held_mask &= ~bit;
+                if (g_bind_pad_held_mask == 0 && !g_bind_pad_seq.empty()) {
+                    std::string spec;
+                    for (size_t i = 0; i < g_bind_pad_seq.size(); ++i) {
+                        if (i > 0) spec += '+';
+                        spec += g_bind_pad_seq[i];
+                    }
+                    echo_fs_hotkey_set(idx, spec.c_str());
+                    g_bind_hotkey_idx.store(-1, std::memory_order_release);
+                    g_bind_pad_seq.clear();
+                }
+            }
+        }
+    }
+}
+
 void record(VkCommandBuffer cmd, VkImage image, VkExtent2D extent, VkFormat format) {
     const bool menu_open = g_open.load(std::memory_order_acquire);
     const bool show_hud = !flag_exists("sin_fps");
@@ -1892,6 +2134,13 @@ void record(VkCommandBuffer cmd, VkImage image, VkExtent2D extent, VkFormat form
             events.swap(g_pending_events);
         }
         for (const SDL_Event& ev : events) {
+            if (g_bind_hotkey_idx.load(std::memory_order_relaxed) >= 0 &&
+                (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP ||
+                 ev.type == SDL_CONTROLLERBUTTONDOWN || ev.type == SDL_CONTROLLERBUTTONUP ||
+                 ev.type == SDL_CONTROLLERAXISMOTION)) {
+                handle_bind_event(ev);
+                continue;
+            }
             ImGui_ImplSDL2_ProcessEvent(&ev);
         }
     }

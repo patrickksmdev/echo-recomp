@@ -392,9 +392,228 @@ void echo_fs_mod_set_enabled(int index, bool enabled) {
     pthread_mutex_unlock(&g_mods_mu);
 }
 
+static bool g_hotkeys_loaded = false;
+
 void echo_fs_reload_mods(void) {
     pthread_mutex_lock(&g_mods_mu);
     scan_mods_locked();
+    g_hotkeys_loaded = false;
+    pthread_mutex_unlock(&g_mods_mu);
+}
+
+/* ---------- MogHub plugin hotkeys (*Key entries in <mod>/config.ini) ---------- */
+#define MAX_MOD_HOTKEYS 128
+
+typedef struct {
+    char mod[128];
+    char path[1400];
+    char section[64];
+    char key[64];
+    char value[64];
+} ModHotkey;
+
+static ModHotkey g_hotkeys[MAX_MOD_HOTKEYS];
+static int g_hotkey_count = 0;
+
+static bool ends_with_Key(const char *s, size_t len) {
+    return len > 3 && s[len - 3] == 'K' && s[len - 2] == 'e' && s[len - 1] == 'y';
+}
+
+static void trim_in_place(char *s) {
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) {
+        s[--n] = '\0';
+    }
+    char *p = s;
+    while (*p == ' ' || *p == '\t') p++;
+    if (p != s) memmove(s, p, strlen(p) + 1);
+}
+
+static void scan_hotkeys_locked(void) {
+    g_hotkey_count = 0;
+    g_hotkeys_loaded = true;
+    for (int i = 0; i < g_mod_count && g_hotkey_count < MAX_MOD_HOTKEYS; i++) {
+        if (g_mods[i].kind != 3) continue;
+        char path[1400];
+        snprintf(path, sizeof path, "%s/%s/config.ini", g_mods_dir, g_mods[i].name);
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+
+        char line[512];
+        char section[64] = "";
+        while (fgets(line, sizeof line, f) && g_hotkey_count < MAX_MOD_HOTKEYS) {
+            char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == ';' || *p == '#' || *p == '\r' || *p == '\n' || *p == '\0') continue;
+            if (*p == '[') {
+                char *rb = strchr(p + 1, ']');
+                if (rb) {
+                    size_t slen = (size_t)(rb - (p + 1));
+                    if (slen >= sizeof(section)) slen = sizeof(section) - 1;
+                    memcpy(section, p + 1, slen);
+                    section[slen] = '\0';
+                    trim_in_place(section);
+                }
+                continue;
+            }
+            char *eq = strchr(p, '=');
+            if (!eq) continue;
+            char *ke = eq;
+            while (ke > p && (ke[-1] == ' ' || ke[-1] == '\t')) ke--;
+            size_t klen = (size_t)(ke - p);
+            if (!ends_with_Key(p, klen) || klen >= sizeof(g_hotkeys[0].key)) continue;
+
+            ModHotkey *hk = &g_hotkeys[g_hotkey_count++];
+            snprintf(hk->mod, sizeof hk->mod, "%s", g_mods[i].name);
+            snprintf(hk->path, sizeof hk->path, "%s", path);
+            snprintf(hk->section, sizeof hk->section, "%s", section);
+            memcpy(hk->key, p, klen);
+            hk->key[klen] = '\0';
+            snprintf(hk->value, sizeof hk->value, "%s", eq + 1);
+            trim_in_place(hk->value);
+        }
+        fclose(f);
+    }
+}
+
+static void write_hotkey_ini_locked(const ModHotkey *hk, const char *new_val) {
+    FILE *f = fopen(hk->path, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (sz < 0 || sz >= 1024 * 1024) {
+        fclose(f);
+        return;
+    }
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc((size_t)sz + 1);
+    if (!buf) {
+        fclose(f);
+        return;
+    }
+    size_t len = fread(buf, 1, (size_t)sz, f);
+    buf[len] = '\0';
+    fclose(f);
+
+    char tmp[1420];
+    snprintf(tmp, sizeof tmp, "%s.tmp", hk->path);
+    FILE *out = fopen(tmp, "wb");
+    if (!out) {
+        free(buf);
+        return;
+    }
+
+    char cur_sec[64] = "";
+    bool replaced = false;
+    char *cur = buf;
+    while (*cur) {
+        char *nl = strchr(cur, '\n');
+        size_t lsz = nl ? (size_t)(nl - cur + 1) : strlen(cur);
+        char line[512];
+        size_t csz = lsz < sizeof(line) - 1 ? lsz : sizeof(line) - 1;
+        memcpy(line, cur, csz);
+        line[csz] = '\0';
+
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '[') {
+            char *rb = strchr(p + 1, ']');
+            if (rb) {
+                size_t slen = (size_t)(rb - (p + 1));
+                if (slen >= sizeof(cur_sec)) slen = sizeof(cur_sec) - 1;
+                memcpy(cur_sec, p + 1, slen);
+                cur_sec[slen] = '\0';
+                trim_in_place(cur_sec);
+            }
+            fwrite(cur, 1, lsz, out);
+        } else if (!replaced && strcasecmp(cur_sec, hk->section) == 0 && *p != ';' && *p != '#') {
+            char *eq = strchr(p, '=');
+            if (eq) {
+                char *ke = eq;
+                while (ke > p && (ke[-1] == ' ' || ke[-1] == '\t')) ke--;
+                size_t klen = (size_t)(ke - p);
+                if (klen == strlen(hk->key) && strncmp(p, hk->key, klen) == 0) {
+                    bool has_crlf = (lsz >= 2 && cur[lsz - 2] == '\r' && cur[lsz - 1] == '\n');
+                    bool has_lf = (lsz >= 1 && cur[lsz - 1] == '\n');
+                    fprintf(out, "%s = %s%s", hk->key, new_val, has_crlf ? "\r\n" : (has_lf ? "\n" : ""));
+                    replaced = true;
+                } else {
+                    fwrite(cur, 1, lsz, out);
+                }
+            } else {
+                fwrite(cur, 1, lsz, out);
+            }
+        } else {
+            fwrite(cur, 1, lsz, out);
+        }
+        if (!nl) break;
+        cur = nl + 1;
+    }
+
+    fclose(out);
+    free(buf);
+    if (replaced) {
+        if (rename(tmp, hk->path) != 0) {
+            remove(hk->path);
+            rename(tmp, hk->path);
+        }
+    } else {
+        remove(tmp);
+    }
+}
+
+void echo_fs_hotkeys_reload(void) {
+    ensure_mods_loaded();
+    pthread_mutex_lock(&g_mods_mu);
+    scan_hotkeys_locked();
+    pthread_mutex_unlock(&g_mods_mu);
+}
+
+int echo_fs_hotkey_count(void) {
+    ensure_mods_loaded();
+    pthread_mutex_lock(&g_mods_mu);
+    if (!g_hotkeys_loaded) scan_hotkeys_locked();
+    int n = g_hotkey_count;
+    pthread_mutex_unlock(&g_mods_mu);
+    return n;
+}
+
+const char *echo_fs_hotkey_mod(int index) {
+    pthread_mutex_lock(&g_mods_mu);
+    const char *s = (index >= 0 && index < g_hotkey_count) ? g_hotkeys[index].mod : "";
+    pthread_mutex_unlock(&g_mods_mu);
+    return s;
+}
+
+const char *echo_fs_hotkey_section(int index) {
+    pthread_mutex_lock(&g_mods_mu);
+    const char *s = (index >= 0 && index < g_hotkey_count) ? g_hotkeys[index].section : "";
+    pthread_mutex_unlock(&g_mods_mu);
+    return s;
+}
+
+const char *echo_fs_hotkey_key(int index) {
+    pthread_mutex_lock(&g_mods_mu);
+    const char *s = (index >= 0 && index < g_hotkey_count) ? g_hotkeys[index].key : "";
+    pthread_mutex_unlock(&g_mods_mu);
+    return s;
+}
+
+const char *echo_fs_hotkey_value(int index) {
+    pthread_mutex_lock(&g_mods_mu);
+    const char *s = (index >= 0 && index < g_hotkey_count) ? g_hotkeys[index].value : "";
+    pthread_mutex_unlock(&g_mods_mu);
+    return s;
+}
+
+void echo_fs_hotkey_set(int index, const char *value) {
+    if (!value) value = "NONE";
+    pthread_mutex_lock(&g_mods_mu);
+    if (index >= 0 && index < g_hotkey_count) {
+        write_hotkey_ini_locked(&g_hotkeys[index], value);
+        snprintf(g_hotkeys[index].value, sizeof g_hotkeys[index].value, "%s", value);
+        LOG("[fs] hotkey %s:%s = %s\n", g_hotkeys[index].mod, g_hotkeys[index].key, value);
+    }
     pthread_mutex_unlock(&g_mods_mu);
 }
 
