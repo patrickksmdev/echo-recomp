@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-28
+
+### Added
+- Opt-in shader translation diagnostic flags (`sin_subgrupos`, `emular_shuffle`, `emular_unreachable`) in `$NIER_DATA/` for isolating subgroup and control-flow issues on Intel ANV (default behavior unchanged; hashed into the SPIR-V cache key so they do not overwrite the normal cache).
+- Added `CONTRIBUTING.md` and updated `docs/MODDING_DEEP.md` (UFunction hooks, patch toggles, and DataTable CSV overrides).
+
+### Changed
+- Trimmed duplicated status notes from `README.md` and linked `STATUS.md`.
+
 ### Fixed
 - Extended `integer_variant()` in `Stage::Compute` to cover `Resource::Image` storage images declared `float` and bound with integer formats (such as UE5's `R8G8B8A8_UINT` 3D volume `06fcce13d00eda9f` and `f7c459724d6dd829`, eliminating those `VUID-vkCmdDispatch-format-07753` errors), while refreshing `textures` resource pointers when swapping to the variant.
 - Added an explicit guard comment on compute `COMBINED_IMAGE_SAMPLER` views warning against applying `integer_bits_format()` there (which caused red blotches on characters on `B10G11R11_UFLOAT_PACK32` / `R8_UNORM` textures).
