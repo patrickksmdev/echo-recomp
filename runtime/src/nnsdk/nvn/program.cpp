@@ -415,11 +415,19 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
         options.subgroup_size = c->subgroup.subgroupSize;
         options.subgroup_stages = c->subgroup.supportedStages;
         options.subgroup_operations = c->subgroup.supportedOperations;
+        // Opt-in diagnostic flags (<datos>/sin_subgrupos, <datos>/emular_shuffle, <datos>/emular_unreachable)
+        // for isolating subgroup/control-flow issues on drivers such as Intel ANV.
+        if (NVN_FLAG("sin_subgrupos")) {
+            options.subgroup_stages = 0;
+            options.subgroup_operations = 0;
+        }
         // Como Eden con el driver propietario de Qualcomm (vendorID 0x5143): shuffle con índice dinámico emulado.
         // <datos>/sin_shuffle_qualcomm al traducir (al arrancar): el OpGroupNonUniformShuffle de siempre.
-        options.broken_subgroup_shuffle = c->props.vendorID == 0x5143 && !NVN_FLAG("sin_shuffle_qualcomm");
+        options.broken_subgroup_shuffle = (c->props.vendorID == 0x5143 && !NVN_FLAG("sin_shuffle_qualcomm")) ||
+                                          NVN_FLAG("emular_shuffle");
         // <datos>/sin_return_qualcomm al traducir (al arrancar): el OpUnreachable de siempre.
-        options.broken_unreachable = c->props.vendorID == 0x5143 && !NVN_FLAG("sin_return_qualcomm");
+        options.broken_unreachable = (c->props.vendorID == 0x5143 && !NVN_FLAG("sin_return_qualcomm")) ||
+                                     NVN_FLAG("emular_unreachable");
         // <datos>/sin_no_uniforme al traducir: sin la decoración NonUniform (si el driver se lleva mal con ella).
         options.nonuniform_indexing = c->nonuniform_sampled && !NVN_FLAG("sin_no_uniforme");
     }
