@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-29
+
+### Fixed
+- Reverted `integer_variant()` for compute `Resource::Image` storage images (`27b9bc7`), which caused severe full-screen flashing on Intel ANV in `v0.8.1`, and added a guard comment in `executor.cpp`.
+
 ## [0.8.1] - 2026-12-28
 
 ### Added
