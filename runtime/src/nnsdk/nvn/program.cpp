@@ -1266,9 +1266,36 @@ const nvn::ProgramStage* nvn::integer_variant(const ProgramStage& stage, uint32_
 }
 
 bool nvn::patch_shader_spirv(nvnshader::Translated& t, uint64_t print) {
-    if (t.stage != nvnshader::Stage::Fragment) return false;
     auto& w = t.spirv;
     if (w.size() < 5 || w[0] != 0x07230203u) return false;
+
+    // 0. Opt-in (<datos>/nminmax): rewrite GLSL.std.450 FMin/FMax/FClamp (undefined on NaN) to NMin/NMax/NClamp
+    // (IEEE minNum/maxNum, matching Maxwell FMNMX semantics) across all stages to test NaN bloom/exposure propagation
+    // on Intel ANV. Does not require clearing spirv.bin.
+    if (NVN_FLAG("nminmax")) {
+        constexpr uint32_t kOpExtInstImport = 11, kOpExtInst = 12;
+        constexpr uint32_t kGlslFMin = 37, kGlslFMax = 40, kGlslFClamp = 43;
+        constexpr uint32_t kGlslNMin = 79, kGlslNMax = 80, kGlslNClamp = 81;
+        uint32_t glsl_id = 0;
+        for (size_t k = 5; k < w.size();) {
+            const uint32_t cnt = w[k] >> 16, op = w[k] & 0xFFFFu;
+            if (!cnt || k + cnt > w.size()) break;
+            if (op == kOpExtInstImport && cnt >= 6) {
+                const char* s = reinterpret_cast<const char*>(&w[k + 2]);
+                const size_t max_len = static_cast<size_t>(cnt - 2) * 4;
+                if (memchr(s, '\0', max_len) && strcmp(s, "GLSL.std.450") == 0) {
+                    glsl_id = w[k + 1];
+                }
+            } else if (op == kOpExtInst && cnt >= 6 && glsl_id && w[k + 3] == glsl_id) {
+                if (w[k + 4] == kGlslFMin) w[k + 4] = kGlslNMin;
+                else if (w[k + 4] == kGlslFMax) w[k + 4] = kGlslNMax;
+                else if (w[k + 4] == kGlslFClamp) w[k + 4] = kGlslNClamp;
+            }
+            k += cnt;
+        }
+    }
+
+    if (t.stage != nvnshader::Stage::Fragment) return false;
     bool biased_frag_depth = false;
 
     // 1. Pixelated fire shaders (ec43bd071d361281, 249b43816e8bc739, 5ea8c21232840824, 7c03df0401c6c618, and other UE5
