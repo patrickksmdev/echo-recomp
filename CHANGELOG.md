@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.8.2] - 2026-12-29
 
+### Added
+- Opt-in `<NIER_DATA>/nminmax` SPIR-V rewrite (`GLSL.std.450` `FMin`/`FMax`/`FClamp` → `NMin`/`NMax`/`NClamp` across all shader stages, matching Maxwell `FMNMX` NaN semantics) to test NaN bloom/exposure propagation on Intel ANV without clearing `spirv.bin`.
+
 ### Fixed
 - Reverted `integer_variant()` for compute `Resource::Image` storage images (`27b9bc7`), which caused severe full-screen flashing on Intel ANV in `v0.8.1`, and added a guard comment in `executor.cpp`.
 
