@@ -11762,6 +11762,8 @@ void Executor::dispatch(const cmd::Dispatch& v) {
     // Compute texel buffers declared float but bound as 8/16-bit integer (e.g. UE5's R16_UINT light grid in
     // cs_imgbuf2_120): translate an integer variant matching the fragment-stage path so Vulkan doesn't see a numeric-type
     // mismatch (VUID-vkCmdDispatch-format-07753).
+    // Do NOT extend this to Resource::Image storage images (06fcce13d00eda9f / f7c459724d6dd829): that caused
+    // severe full-screen flashing on Intel ANV in v0.8.1 (reverted in e1ce2e5).
     if (!integer_off_) {
         uint64_t int_buffers = 0;
         for (size_t i = 0; i < cs->shader.resources.size() && i < 64; i++) {
