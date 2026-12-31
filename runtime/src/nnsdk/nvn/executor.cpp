@@ -161,7 +161,8 @@ const char* debug_var(const char* var, uint64_t frame);  // DEPURACIÓN: más ab
 // process_vm_readv sobre el propio proceso devuelve EFAULT en vez de dar SIGSEGV.
 bool safe_read(void* dst, const void* src, size_t size) {
     iovec local{dst, size}, remote{const_cast<void*>(src), size};
-    return syscall(SYS_process_vm_readv, getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
+    return syscall(SYS_process_vm_readv, static_cast<long>(getpid()), &local, 1UL, &remote, 1UL, 0UL) ==
+           static_cast<ssize_t>(size);
 }
 bool storage_capable(VkFormat f) {
     VkFormatProperties fp;
