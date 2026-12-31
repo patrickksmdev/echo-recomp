@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-31
+
+### Changed
+- Increased NVN executor in-flight submission ring (`kInFlight`) from `12` to `24` to prevent self-frame `vkWaitForFences` stalls in scenes with ~12+ submits per frame.
+- Used `VkPhysicalDeviceLimits::maxFramebufferLayers` directly via `max_direct_layers()` on non-Adreno GPUs instead of the Adreno 650 `16`-layer chunking workaround (still kept for Qualcomm `vendorID == 0x5143` or when `<NIER_DATA>/tandas_16` is set), eliminating ~109 `32x32` layered render-pass splits, `copy_layers()` transfers, and full barriers per frame in Dilmagia.
+- Replaced per-read `process_vm_readv` syscalls in hot executor paths (`texel_binding()`, UBO/SSBO upload, bindless handle reads) with `safe_read_guest()` backed by a sorted `pool_range()` cache and MRU fast path (live kill-switch: `<NIER_DATA>/sin_lectura_rapida`), and removed the redundant second `memcpy` on UBO/SSBO uploads.
+- Added a lock-free `std::atomic<uint32_t>[256]` cache in `texel_format_ok()` to avoid per-draw `std::mutex` + `std::map` lookups.
+
+### Fixed
+- Cast variadic `syscall(SYS_process_vm_readv, ...)` arguments to 64-bit (`long` / `UL`) in `safe_read()` to fix a latent stack-argument UB that could return `EINVAL` (`errno=22`) and zero out shader constant buffers.
+- Kept pipelines for layered framebuffers (`fb_layers_ > 1`) synchronous instead of deferring them to the async worker, preventing one-shot 3D color-grading LUT draws from being skipped on first creation.
+
 ## [0.8.2] - 2026-12-29
 
 ### Added
