@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-31
+
 ### Added
 - Opt-in `<NIER_DATA>/sanitizar_nan` SPIR-V pass replacing `NaN` and `±Inf` with `0.0` before fragment `Location` `Output` stores and float `OpImageWrite` calls in Fragment/Compute shaders (default behavior unchanged; does not require clearing `spirv.bin`).
 
