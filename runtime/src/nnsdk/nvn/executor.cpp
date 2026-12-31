@@ -1569,7 +1569,7 @@ private:
     // espera en begin(). Staging en trozos de 4 MB (un envío partido usa 1-2 MB) y cada contexto guarda lo que usó
     // la última vez hasta 16 MB, como antes un trozo: ~48 MB fijos (eran 6 x 16 MB).
     static constexpr VkDeviceSize kSlotStagingChunk = 4 << 20;
-    static constexpr int kInFlight = 12;
+    static constexpr int kInFlight = 24;
     struct InFlight {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
@@ -1972,9 +1972,17 @@ private:
     // geometry shader del juego que resta la primera capa de la tanda y manda a la de descarte lo que no es suyo
     // (nvnshader::Options::layer_chunk_base). En la array, la tanda c ocupa las capas [c·16, c·16+16).
     static constexpr uint32_t kLayerChunk = 16, kLayerChunkReal = 15;
-    static uint32_t chunks_of(uint32_t layers) { return layers <= kLayerChunk ? 1 : (layers + kLayerChunkReal - 1) / kLayerChunkReal; }
+    static uint32_t max_direct_layers() {
+        // Adreno 650 driver segfaults in vkCreateFramebuffer with > 16 layers; desktop GPUs support maxFramebufferLayers.
+        const VkPhysicalDeviceProperties& p = vk()->props;
+        if (p.vendorID == 0x5143 || NVN_FLAG("tandas_16")) return kLayerChunk;
+        return std::max<uint32_t>(kLayerChunk, p.limits.maxFramebufferLayers);
+    }
+    static uint32_t chunks_of(uint32_t layers) {
+        return layers <= max_direct_layers() ? 1 : (layers + kLayerChunkReal - 1) / kLayerChunkReal;
+    }
     static uint32_t proxy_layer_of(uint32_t layers, uint32_t k) {
-        return layers <= kLayerChunk ? k : k / kLayerChunkReal * kLayerChunk + k % kLayerChunkReal;
+        return layers <= max_direct_layers() ? k : k / kLayerChunkReal * kLayerChunk + k % kLayerChunkReal;
     }
     uint32_t layer_chunks(const cmd::SetRenderTargets& rt) const;  // tandas que piden sus targets (1: ninguna)
     uint32_t layer_chunk_ = 0;      // la tanda en curso
@@ -5167,7 +5175,7 @@ uint32_t Executor::attachment_layers(const Texture& t, const TextureViewDesc& v)
                               : v.layers == 0 && base == 0 ? total : 1;
     }
     // Más capas de las que aguanta un framebuffer: solo las 3D, que se pintan por tandas en su array (layer_chunks).
-    if (layers > kLayerChunk && t.desc.target != kTarget3D) return 1;
+    if (layers > max_direct_layers() && t.desc.target != kTarget3D) return 1;
     return layers;
 }
 
@@ -5828,7 +5836,8 @@ bool Executor::ensure_render_pass(bool full_area) {
             Texture* proxy = layer_proxy(*t);
             if (!proxy) return VK_FORMAT_UNDEFINED;
             TextureViewDesc pv{};
-            if (attached_layers > kLayerChunk) {  // por tandas: las 16 capas de la tanda en curso
+            const uint32_t direct_max = max_direct_layers();
+            if (attached_layers > direct_max) {  // por tandas: las 16 capas de la tanda en curso
                 pv.flags = kViewLayers;
                 pv.base_layer = static_cast<int32_t>(std::min(layer_chunk_, chunks_of(attached_layers) - 1) * kLayerChunk);
                 pv.layers = static_cast<int32_t>(kLayerChunk);
@@ -5843,7 +5852,7 @@ bool Executor::ensure_render_pass(bool full_area) {
         if (!iv) return VK_FORMAT_UNDEFINED;
         targets[views.size()] = t, target_views[views.size()] = &v, slots[views.size()] = slot;
         views.push_back(iv);
-        fb_layers = std::min(fb_layers, std::min(attached_layers, kLayerChunk));
+        fb_layers = std::min(fb_layers, attached_layers > max_direct_layers() ? kLayerChunk : attached_layers);
         uint32_t level = (v.flags & kViewLevels) ? v.base_level : 0;
         width = std::min<uint32_t>(width, std::max((t->desc.width * t->scale) >> level, 1));
         height = std::min<uint32_t>(height, std::max((t->desc.height * t->scale) >> level, 1));
@@ -6446,7 +6455,7 @@ Texture* Executor::layer_proxy(Texture& volume) {
         t.desc = volume.desc;
         t.desc.target = kTarget2DArray;  // depth pasa a ser el número de capas (ensure_image)
         const uint32_t slices = static_cast<uint32_t>(std::max(volume.desc.depth, 1));
-        t.desc.depth = static_cast<int>(slices <= kLayerChunk ? slices : chunks_of(slices) * kLayerChunk);
+        t.desc.depth = static_cast<int>(slices <= max_direct_layers() ? slices : chunks_of(slices) * kLayerChunk);
         t.desc.levels = 1;
         t.desc.flags &= ~kTextureFlagImage;
         t.desc.has_packaged_layout = 0;
@@ -8369,7 +8378,7 @@ VkPipeline Executor::pipeline(const cmd::Draw& d, VkRenderPass rp, Layout& l, ui
     }
     // En segundo plano (async_loop): la de un hilo si ya está; mientras se crea, el draw no se dibuja.
     const bool async_on = async_pipelines_ && !per_stage_keys_ && !key.skip_gs;
-    bool async = async_on && rp_recurring_;
+    bool async = async_on && rp_recurring_ && fb_layers_ <= 1;
     bool retry = false;  // el hilo no tenía su SPIR-V, o la pide un pase de una vez: aquí, como siempre
     if (async_on) {
         std::lock_guard lock(async_mutex_);
