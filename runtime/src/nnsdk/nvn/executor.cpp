@@ -2504,13 +2504,13 @@ private:
     // son multi-draw). Los últimos encontrados se recuerdan mientras no se cree ni se destruya ningún pool
     // (Objects::generation). <datos>/sin_memo_pools (en vivo): se recorre siempre, como antes.
     bool pool_range(uint64_t address, uint64_t* start, uint64_t* size);
+    bool safe_read_guest(void* dst, const void* src, size_t size);
     struct PoolMemo {
         uint64_t start = 0, size = 0;
     };
-    static constexpr int kPoolMemo = 8;
-    PoolMemo pool_memo_[kPoolMemo];
+    PoolMemo last_pool_{};
+    std::vector<PoolMemo> pool_ranges_;
     uint64_t pool_memo_generation_ = ~0ull;
-    int pool_memo_next_ = 0;
     void reap_mirrors();
     // Cuántos overlays tocan cada bloque de 64 KB (por hash: una colisión solo hace mirar el mapa). Casi todas las
     // búsquedas fallan, y así se descartan sin recorrer el mapa. Todo cambio de overlays_ pasa por aquí.
@@ -7420,7 +7420,7 @@ bool Executor::resolve_bindless(Stage s, const Resource& r, Texture*& tex, Textu
         const BufferRange& u = b.uniforms[index];
         if (!u.address || uint64_t{offset} + 4 > u.size) return false;
         // Unity libera pools con comandos en cola que aún los nombran: lectura que no cae si la página ya no está.
-        if (!safe_read(out, reinterpret_cast<const void*>(u.address + offset), 4)) return false;
+        if (!safe_read_guest(out, reinterpret_cast<const void*>(u.address + offset), 4)) return false;
         return true;
     };
     uint32_t w0 = 0, w1 = 0;
@@ -7735,6 +7735,18 @@ void Executor::drop_bindless(uint64_t address, uint64_t size) {
 // aunque la base de la tabla no fuera la supuesta. El handle es el id del pool de texturas (RegisterImage lo guarda
 // ahí, como RegisterTexture).
 bool Executor::texel_format_ok(VkFormat format, bool storage) {
+    const VkFormatFeatureFlags need =
+        storage ? VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT : VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT;
+    static std::atomic<uint32_t> fast[256];
+    static std::once_flag fast_init;
+    std::call_once(fast_init, [] {
+        for (auto& e : fast) e.store(UINT32_MAX, std::memory_order_relaxed);
+    });
+    const uint32_t idx = static_cast<uint32_t>(format);
+    if (idx < 256) {
+        const uint32_t cached = fast[idx].load(std::memory_order_relaxed);
+        if (cached != UINT32_MAX) return (cached & need) != 0;
+    }
     static std::mutex m;
     static std::map<VkFormat, VkFormatFeatureFlags> features;
     std::lock_guard lock(m);
@@ -7747,7 +7759,8 @@ bool Executor::texel_format_ok(VkFormat format, bool storage) {
                 props.bufferFeatures, props.bufferFeatures & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT ? "sí" : "no",
                 props.bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT ? "sí" : "no");
     }
-    return it->second & (storage ? VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT : VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT);
+    if (idx < 256) fast[idx].store(it->second, std::memory_order_relaxed);
+    return (it->second & need) != 0;
 }
 
 bool Executor::texel_range(Stage s, const ProgramStage& ps, const Resource& r, uint64_t* address, uint64_t* size,
@@ -7888,7 +7901,7 @@ VkBufferView Executor::texel_binding(Stage s, const ProgramStage& ps, const Reso
         return texel_view_at(hit->first, format, hit->second, size);
     Staging::Alloc a = staging_->alloc(size, align);
     if (!a.data) return VK_NULL_HANDLE;
-    if (!safe_read(a.data, reinterpret_cast<const void*>(address), size)) memset(a.data, 0, size);
+    if (!safe_read_guest(a.data, reinterpret_cast<const void*>(address), size)) memset(a.data, 0, size);
     prof_copied_bytes_ += size;
     copied_.insert(address, size, a.buffer, a.offset);
     return texel_view_at(a.buffer, format, a.offset, size);
@@ -9777,12 +9790,14 @@ void Executor::draw(const cmd::Draw& in) {
                 // Disco Elysium (Unity) libera la memoria de un pool con comandos aún en cola que lo leen: en la Switch
                 // leerían lo que quedara; aquí bionic ya ha devuelto esas páginas y la copia caía. Fuera de todo pool
                 // vivo, ceros (una línea de aviso).
-                if (src && range.size && from_game && !safe_read(a.data, src, size)) {
-                    static int logged = 0;
-                    if (first_times(logged, 8))
-                        NVN_LOG("buffer %#llx+%llu sin memoria (liberado con comandos en cola): ceros\n",
-                                static_cast<unsigned long long>(range.address), static_cast<unsigned long long>(size));
-                    memset(a.data, 0, size);
+                if (src && range.size && from_game) {
+                    if (!safe_read_guest(a.data, src, size)) {
+                        static int logged = 0;
+                        if (first_times(logged, 8))
+                            NVN_LOG("buffer %#llx+%llu sin memoria (liberado con comandos en cola): ceros\n",
+                                    static_cast<unsigned long long>(range.address), static_cast<unsigned long long>(size));
+                        memset(a.data, 0, size);
+                    }
                 } else if (src && range.size)
                     memcpy(a.data, src, size);
                 else
@@ -10710,14 +10725,41 @@ void Executor::preload_mirrors() {
 bool Executor::pool_range(uint64_t address, uint64_t* start, uint64_t* size) {
     const bool memo = !NVN_FLAG("sin_memo_pools");
     const uint64_t generation = g_memory_pools.generation();  // antes de recorrer: lo que cambie durante, invalida el memo
-    if (memo && generation == pool_memo_generation_)
-        for (const PoolMemo& m : pool_memo_)
-            if (m.size && address >= m.start && address < m.start + m.size) {
+    if (memo) {
+        if (generation != pool_memo_generation_) {
+            pool_ranges_.clear();
+            last_pool_ = {};
+            g_memory_pools.find_if([&](const void*, const MemoryPool& pool) {
+                if (prof_timing_) fine_.pool_visits++;
+                if (pool.storage && pool.size) pool_ranges_.push_back({reinterpret_cast<uint64_t>(pool.storage), pool.size});
+                return false;
+            });
+            std::sort(pool_ranges_.begin(), pool_ranges_.end(),
+                      [](const PoolMemo& a, const PoolMemo& b) { return a.start < b.start; });
+            pool_memo_generation_ = generation;
+            if (prof_timing_) fine_.pool_scans++;
+        }
+        if (last_pool_.size && address >= last_pool_.start && address - last_pool_.start < last_pool_.size) {
+            if (prof_timing_) fine_.pool_memo++;
+            *start = last_pool_.start;
+            *size = last_pool_.size;
+            return true;
+        }
+        auto it = std::upper_bound(pool_ranges_.begin(), pool_ranges_.end(), address,
+                                   [](uint64_t addr, const PoolMemo& m) { return addr < m.start; });
+        while (it != pool_ranges_.begin()) {
+            --it;
+            if (address - it->start < it->size) {
                 if (prof_timing_) fine_.pool_memo++;
-                *start = m.start;
-                *size = m.size;
+                last_pool_ = *it;
+                *start = it->start;
+                *size = it->size;
                 return true;
             }
+            if (address - it->start > (256ull << 20)) break;
+        }
+        return false;
+    }
     if (prof_timing_) fine_.pool_scans++;
     bool found = false;
     g_memory_pools.find_if([&](const void*, const MemoryPool& pool) {
@@ -10729,15 +10771,20 @@ bool Executor::pool_range(uint64_t address, uint64_t* start, uint64_t* size) {
         found = true;
         return true;
     });
-    if (!found || !memo) return found;
-    if (generation != pool_memo_generation_) {
-        for (PoolMemo& m : pool_memo_) m = {};
-        pool_memo_generation_ = generation;
-        pool_memo_next_ = 0;
+    return found;
+}
+
+bool Executor::safe_read_guest(void* dst, const void* src, size_t size) {
+    if (!src || !size) return true;
+    if (!NVN_FLAG("sin_lectura_rapida")) {
+        const uint64_t addr = reinterpret_cast<uint64_t>(src);
+        uint64_t start = 0, pool_size = 0;
+        if (pool_range(addr, &start, &pool_size) && size <= pool_size - (addr - start)) {
+            memcpy(dst, src, size);
+            return true;
+        }
     }
-    pool_memo_[pool_memo_next_] = {*start, *size};
-    pool_memo_next_ = (pool_memo_next_ + 1) % kPoolMemo;
-    return true;
+    return safe_read(dst, src, size);
 }
 
 bool Executor::index_window(uint64_t address, uint64_t* base, uint64_t* size) {
