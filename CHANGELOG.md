@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-31
+
 ### Added
 - Opt-in `<NIER_DATA>/float16_scene` flag promoting `VK_FORMAT_B10G11R11_UFLOAT_PACK32` (`0x3f`) HDR render/storage targets to `VK_FORMAT_R16G16B16A16_SFLOAT` (`RGBA16F`) to test working around Intel Iris Xe / Mesa ANV 11-bit packed float corruption (default behavior unchanged).
 
