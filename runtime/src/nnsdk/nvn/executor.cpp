@@ -240,8 +240,11 @@ uint32_t integer_texel_bytes(VkFormat f, uint32_t* component = nullptr) {
 // El formato con el que sale la vista (como Executor::view): el de la vista si es otro y la imagen es MUTABLE.
 VkFormat effective_view_format(const Texture& t, const TextureViewDesc& v) {
     if (v.flags & kViewFormat)
-        if (const FormatInfo* f = format_info(v.format); f && f->vk != VK_FORMAT_UNDEFINED && f->vk != t.vk_format && t.mutable_format)
+        if (const FormatInfo* f = format_info(v.format); f && f->vk != VK_FORMAT_UNDEFINED && f->vk != t.vk_format && t.mutable_format) {
+            if (f->vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && t.vk_format == VK_FORMAT_R16G16B16A16_SFLOAT)
+                return VK_FORMAT_R16G16B16A16_SFLOAT;
             return f->vk;
+        }
     return t.vk_format;
 }
 // ¿La vista muestreada da enteros sin signo? El stencil de un depth-stencil (modo STENCIL de la vista o, si no lo dice, de
@@ -4722,6 +4725,13 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
         format = VK_FORMAT_D32_SFLOAT_S8_UINT;
         vkGetPhysicalDeviceFormatProperties(c->gpu, format, &fp);
     }
+    // Opt-in (<datos>/float16_scene): promote B10G11R11_UFLOAT_PACK32 HDR render/storage targets to RGBA16F
+    // to work around Intel Iris Xe / Mesa ANV 11-bit packed float corruption.
+    if (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (t.desc.flags & (kTextureFlagImage | 0x8)) &&
+        NVN_FLAG("float16_scene")) {
+        format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        vkGetPhysicalDeviceFormatProperties(c->gpu, format, &fp);
+    }
     if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) &&
         !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
         NVN_LOG("formato %s sin soporte de imagen en la GPU\n", f->name);
@@ -4837,6 +4847,10 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
 // Sube los texels que el juego dejó en su memoria (disposición Tegra) a la imagen. Fuera de render pass.
 void Executor::upload(Texture& t) {
     if (t.gpu_written || !t.storage || !t.image) return;
+    if (t.desc.format == 0x3f && t.vk_format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+        t.uploaded = true;
+        return;
+    }
     LoadTimer timer(*this, kLdUpload, t.layout.total_size());
     if (std::find(frame_uploads_.begin(), frame_uploads_.end(), &t) == frame_uploads_.end()) frame_uploads_.push_back(&t);
     if (!t.uploaded) prof_texture_bytes_ += t.layout.total_size();  // DEPURACIÓN: memoria de texturas subidas
@@ -5231,6 +5245,8 @@ VkImageView Executor::view(Texture& t, const TextureViewDesc& requested, bool at
                 VkFormat vf = f->vk;
                 if (vf == VK_FORMAT_D24_UNORM_S8_UINT && t.vk_format == VK_FORMAT_D32_SFLOAT_S8_UINT)
                     vf = VK_FORMAT_D32_SFLOAT_S8_UINT;
+                if (vf == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && t.vk_format == VK_FORMAT_R16G16B16A16_SFLOAT)
+                    vf = VK_FORMAT_R16G16B16A16_SFLOAT;
                 vi.format = vf;
             }
         }
@@ -7984,6 +8000,7 @@ bool Executor::resolve_image(Stage s, const ProgramStage& ps, const Resource& r,
 static int integer_bits_format(const Texture& t, const TextureViewDesc& v) {
     const VkFormat current = effective_view_format(t, v);
     if (unsigned_color_format(current) || signed_color_format(current) || is_depth_format(current)) return -1;
+    if (t.vk_format == VK_FORMAT_R16G16B16A16_SFLOAT) return 0x17;  // RG32UI (8 bytes)
     const FormatInfo* f = format_info(t.desc.format);
     if (!f || f->block != 1) return -1;
     switch (f->bytes) {
