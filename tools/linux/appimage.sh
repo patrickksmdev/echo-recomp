@@ -78,7 +78,7 @@ skip_lib() {
         ld-linux*.so*|libvulkan.so*|libGL*.so*|libEGL*.so*|libwayland*.so*|libX11*.so*|libXext*.so*|\
         libXcursor*.so*|libXi*.so*|libXrandr*.so*|libXss*.so*|libXfixes*.so*|libxcb*.so*|libxkb*.so*|\
         libdrm*.so*|libgbm*.so*|libasound*.so*|libpulse*.so*|libpipewire*.so*|libdbus*.so*|\
-        libfontconfig*.so*|libfreetype*.so*|libudev*.so*|libsystemd*.so*)
+        libfontconfig*.so*|libexpat*.so*|libfreetype*.so*|libudev*.so*|libsystemd*.so*)
             return 0 ;;
         *) return 1 ;;
     esac
