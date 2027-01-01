@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.8.6] - 2027-01-01
 
+### Changed
+- Removed unused Intel Linux diagnostic flags (`nminmax`, `sanitizar_nan`, `float16_scene`) after confirming none resolved the Mesa ANV artifacts.
+
 ### Fixed
 - Excluded `libexpat*.so*` from AppImage bundling in `tools/linux/appimage.sh` to prevent host `libfontconfig.so.1` `undefined symbol: XML_GetCurrentLineNumber64` (exit 127) on CachyOS/Arch/SteamOS.
 - Guarded swapchain resize recreation in `window.cpp` with `hle_vi_fullscreen_changing()` while `SDL_SetWindowFullscreen()` (and window size/position restoration) runs on the window thread, preventing a cross-thread race on intermediate drawable sizes during `F11` fullscreen toggles.
