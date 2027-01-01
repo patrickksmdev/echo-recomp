@@ -34,11 +34,18 @@ void hle_vi_set_window_size(int width, int height) {
     }
 }
 
+static int g_fullscreen_changing = 0;
+
+int hle_vi_fullscreen_changing(void) {
+    return __atomic_load_n(&g_fullscreen_changing, __ATOMIC_SEQ_CST);
+}
+
 void hle_vi_toggle_fullscreen(void) {
     if (!g_window) return;
     Uint32 flags = SDL_GetWindowFlags(g_window);
     int is_fs = (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
     Uint32 next = is_fs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP;
+    __atomic_store_n(&g_fullscreen_changing, 1, __ATOMIC_SEQ_CST);
     if (SDL_SetWindowFullscreen(g_window, next) == 0) {
         if (is_fs) {
             int w = echo_menu_window_width();
@@ -52,6 +59,7 @@ void hle_vi_toggle_fullscreen(void) {
     } else {
         LOG("[vi] SDL_SetWindowFullscreen failed: %s\n", SDL_GetError());
     }
+    __atomic_store_n(&g_fullscreen_changing, 0, __ATOMIC_SEQ_CST);
 }
 
 extern bool echo_menu_is_open(void);

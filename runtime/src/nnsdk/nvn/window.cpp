@@ -30,6 +30,8 @@
 #include "nnsdk/runtime.h"
 #include "../../plat.h"
 
+extern "C" int hle_vi_fullscreen_changing(void);
+
 namespace {
 
 // NVNwindowBuilder: 64 bytes opacos; guardamos aquí lo que se pone, para los getters.
@@ -914,7 +916,7 @@ void nvn::present(Window& w, int index) {
     for (int k = 0; k < kPresentSlots; k++)
         if (&g_probes[k] == &probe || vkGetFenceStatus(c->device, g_presenter.slots[k].done) == VK_SUCCESS)
             check_probe(g_probes[k]);
-    if (w.native_window) {
+    if (w.native_window && !hle_vi_fullscreen_changing()) {
         int dw = 0, dh = 0;
         SDL_Vulkan_GetDrawableSize(static_cast<SDL_Window*>(w.native_window), &dw, &dh);
         if (dw > 0 && dh > 0 && (static_cast<uint32_t>(dw) != w.extent.width || static_cast<uint32_t>(dh) != w.extent.height)) {
