@@ -1329,10 +1329,10 @@ private:
     bool in_discard_pass_ = false, discard_own_pass_ = false;
     void end_render_pass();
     bool ensure_image(Texture& t, VkCommandBuffer cmd);
-    void upload(Texture& t);
+    void upload(Texture& t, std::optional<uint64_t> precomputed_hash = std::nullopt);
     // ¿Hay que volver a subir una textura que sube la CPU, antes de enlazarla? Vigilada, las páginas escritas desde la
     // última revisión (una vez por envío); si no, la huella muestreada (una vez por frame).
-    bool cpu_texture_changed(Texture& t);
+    bool cpu_texture_changed(Texture& t, std::optional<uint64_t>* computed_hash = nullptr);
     // Vigilada: las páginas escritas desde la última vez marcan sus capas x niveles en level_forced si su huella entera
     // cambió. true si alguna cambió de verdad.
     bool collect_texture_writes(Texture& t);
@@ -4845,7 +4845,7 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
 }
 
 // Sube los texels que el juego dejó en su memoria (disposición Tegra) a la imagen. Fuera de render pass.
-void Executor::upload(Texture& t) {
+void Executor::upload(Texture& t, std::optional<uint64_t> precomputed_hash) {
     if (t.gpu_written || !t.storage || !t.image) return;
     LoadTimer timer(*this, kLdUpload, t.layout.total_size());
     if (std::find(frame_uploads_.begin(), frame_uploads_.end(), &t) == frame_uploads_.end()) frame_uploads_.push_back(&t);
@@ -4865,7 +4865,7 @@ void Executor::upload(Texture& t) {
     }
     if (t.watched && watch_textures_) collect_texture_writes(t);
     t.uploaded = true;
-    t.content_hash = content_hash(t);
+    t.content_hash = precomputed_hash ? *precomputed_hash : content_hash(t);
     t.checked_frame = frame_;
     const TextureLayout& L = t.layout;
     {  // niveles residentes: el primero desde el que todos tienen memoria detrás (en todas las capas)
@@ -4939,7 +4939,8 @@ void Executor::upload(Texture& t) {
     // Cada nivel puede caer en un trozo de staging distinto: una copia por trozo. (Antes se cortaba al
     // cambiar de trozo y las mips restantes se quedaban sin subir: basura en lo lejano, según lo lleno
     // que estuviera el staging.)
-    std::vector<std::pair<VkBuffer, VkBufferImageCopy>> regions;
+    static std::vector<std::pair<VkBuffer, VkBufferImageCopy>> regions;
+    regions.clear();
     const bool astc = t.vk_format >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && t.vk_format <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
     const uint32_t level_count = std::min<uint32_t>(L.levels.size(), std::max(t.desc.levels, 1));
     const size_t slots = size_t{std::min(L.layers, t.layers)} * level_count;
@@ -5072,9 +5073,10 @@ void Executor::upload(Texture& t) {
         t.min_level = std::max(t.min_level, std::min(astc_missing + 1, std::max(t.desc.levels, 1) - 1));
         t.min_level_v1 = std::max(t.min_level_v1, std::min(astc_missing + 1, std::max(t.desc.levels, 1) - 1));
     }
+    static std::vector<VkBufferImageCopy> batch;
     for (size_t k = 0; k < regions.size();) {
         size_t end = k;
-        std::vector<VkBufferImageCopy> batch;
+        batch.clear();
         while (end < regions.size() && regions[end].first == regions[k].first) batch.push_back(regions[end++].second);
         note_gpu_work();
         vkCmdCopyBufferToImage(cmd_, regions[k].first, t.image, VK_IMAGE_LAYOUT_GENERAL,
@@ -5129,7 +5131,7 @@ bool Executor::collect_texture_writes(Texture& t) {
     return any;
 }
 
-bool Executor::cpu_texture_changed(Texture& t) {
+bool Executor::cpu_texture_changed(Texture& t, std::optional<uint64_t>* computed_hash) {
     if (prof_timing_) fine_.tex_checks++;
     if (!t.uploaded) return true;
     if (t.watched && watch_textures_) {
@@ -5152,9 +5154,14 @@ bool Executor::cpu_texture_changed(Texture& t) {
         return false;
     t.checked_frame = frame_;
     const auto t0 = prof_now();
-    const bool changed = content_hash(t) != t.content_hash;
-    if (changed) t.hash_stable = 0;
-    else if (t.hash_stable < 255) t.hash_stable++;
+    const uint64_t h = content_hash(t);
+    const bool changed = h != t.content_hash;
+    if (changed) {
+        t.hash_stable = 0;
+        if (computed_hash) *computed_hash = h;
+    } else if (t.hash_stable < 255) {
+        t.hash_stable++;
+    }
     if (prof_timing_) {
         fine_.tex_hashes++;
         fine_.tex_hash_bytes += t.layout.total_size();
@@ -6818,7 +6825,9 @@ void Executor::copy_texture(const cmd::CopyTexture& c) {
     // Keep skip_bc_garbage min_level clamping and the barrier() after upload(*c.src) for distant trees.
     if (!was_gpu_written && c.dst->storage && had_texel_writes)
         upload(*c.dst);
-    upload(*c.src);
+    std::optional<uint64_t> src_hash;
+    if (!c.src->gpu_written && c.src->storage && cpu_texture_changed(*c.src, &src_hash))
+        upload(*c.src, src_hash);
     // Barrier between vkCmdCopyBufferToImage (in upload) and vkCmdCopyImage/vkCmdBlitImage (TRANSFER_WRITE -> READ/WRITE).
     barrier();
     c.dst->gpu_written = true;
@@ -6917,7 +6926,9 @@ void Executor::downsample(const cmd::Downsample& c) {
     flush_clears(c.dst);
     apply_texel_writes(*c.src);
     if (apply_texel_writes(*c.dst) && !c.dst->gpu_written) upload(*c.dst);
-    upload(*c.src);
+    std::optional<uint64_t> src_hash;
+    if (!c.src->gpu_written && c.src->storage && cpu_texture_changed(*c.src, &src_hash))
+        upload(*c.src, src_hash);
     barrier();
     auto level = [](const TextureViewDesc& v) { return (v.flags & kViewLevels) ? static_cast<uint32_t>(v.base_level) : 0u; };
     auto layer = [](const TextureViewDesc& v) { return (v.flags & kViewLayers) ? static_cast<uint32_t>(v.base_layer) : 0u; };
@@ -7519,11 +7530,12 @@ void Executor::prepare_sampled(Texture& t) {
     if (!pending_clears_.empty()) flush_clears(&t);  // su borrado diferido, antes de leerla
     apply_texel_writes(t);
     // Como en el bucle de texturas del draw: vigilada, por páginas escritas; si no, por la huella (cpu_texture_changed).
-    if (ensure_image(t, cmd_) && !t.gpu_written && t.storage && cpu_texture_changed(t)) {
+    std::optional<uint64_t> computed_hash;
+    if (ensure_image(t, cmd_) && !t.gpu_written && t.storage && cpu_texture_changed(t, &computed_hash)) {
         split_why_ = "subida de textura (bindless)";
         end_render_pass();
         st_.rt_dirty = true;
-        upload(t);
+        upload(t, computed_hash);
     }
 }
 
@@ -9301,11 +9313,12 @@ void Executor::draw(const cmd::Draw& in) {
                 is_written_pass_target(b.tex))
                 samples_target = true;
             if (b.tex && ensure_image(*b.tex, cmd_) && !b.tex->gpu_written && b.tex->storage) {
-                if (cpu_texture_changed(*b.tex)) {
+                std::optional<uint64_t> computed_hash;
+                if (cpu_texture_changed(*b.tex, &computed_hash)) {
                     split_why_ = "subida de textura";
                     end_render_pass();
                     st_.rt_dirty = true;
-                    upload(*b.tex);
+                    upload(*b.tex, computed_hash);
                     if (NVN_FLAG("revisar_astc") && b.tex->vk_format >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK &&
                         b.tex->vk_format <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK) {
                         check_astc(*b.tex);
@@ -11807,7 +11820,8 @@ void Executor::dispatch(const cmd::Dispatch& v) {
         TextureViewDesc view;
         Sampler* smp;
     };
-    std::vector<Bound> textures;
+    static std::vector<Bound> textures;  // se reutiliza entre dispatches (dispatch() no se anida)
+    textures.clear();
     for (const Resource& r : cs->shader.resources) {
         if (r.kind != Resource::Texture && r.kind != Resource::Image) continue;
         if (r.set) continue;  // arrays bindless: bindless_set
@@ -11818,8 +11832,10 @@ void Executor::dispatch(const cmd::Dispatch& v) {
             alias_to_target(b.tex, b.view);
         if (b.tex) flush_clears(b.tex);  // su borrado diferido, antes de leerla o escribirla
         if (b.tex) apply_texel_writes(*b.tex);
-        if (b.tex && ensure_image(*b.tex, cmd_) && !b.tex->gpu_written && b.tex->storage && cpu_texture_changed(*b.tex))
-            upload(*b.tex);
+        std::optional<uint64_t> computed_hash;
+        if (b.tex && ensure_image(*b.tex, cmd_) && !b.tex->gpu_written && b.tex->storage &&
+            cpu_texture_changed(*b.tex, &computed_hash))
+            upload(*b.tex, computed_hash);
         if (b.tex && b.tex->image && r.kind == Resource::Image && r.is_written) {
             b.tex->gpu_written = true;
             note_texture_gpu_write(*b.tex, "imagen de compute");
