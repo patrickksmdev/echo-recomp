@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Guarded `upload(*c.src)` in `Executor::copy_texture()` and `Executor::downsample()` with `cpu_texture_changed(*c.src)` so repeated copies from the same source texture within a frame/submit no longer re-hash and re-scan every mip/layer (~118–133 ms spikes eliminated).
+- Passed the already-computed `content_hash()` from `cpu_texture_changed()` into `upload()` to avoid hashing modified CPU textures twice per upload.
+- Reused `static` scratch vectors in `Executor::upload()` and `Executor::dispatch()` to eliminate per-upload/per-dispatch heap allocations.
+
+### Fixed
+- Added transient oversized staging allocations (`Staging::alloc_large()`, up to 64 MB, destroyed immediately on trim instead of cached in the 128 MB free pool) so 32 MB / 64 MB texture mip levels are uploaded cleanly instead of being skipped with `no cabe en el staging`.
+
 ## [0.8.6] - 2027-01-01
 
 ### Changed
