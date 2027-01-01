@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.6] - 2027-01-01
+
+### Fixed
+- Guarded swapchain resize recreation in `window.cpp` with `hle_vi_fullscreen_changing()` while `SDL_SetWindowFullscreen()` (and window size/position restoration) runs on the window thread, preventing a cross-thread race on intermediate drawable sizes during `F11` fullscreen toggles.
+
+### Notes
+- Verified clean on Windows with Intel UHD Graphics (`i3-1215U`) on driver `32.0.101.7095` (zero visual artifacts, smooth 30 FPS in Grandfort, clean `F11` toggle and exit with no extra flags).
+
 ## [0.8.5] - 2026-12-31
 
 ### Added
