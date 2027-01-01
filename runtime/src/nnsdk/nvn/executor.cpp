@@ -89,7 +89,8 @@ constexpr int kMaxUniforms = 18, kMaxTextures = 32, kMaxStorage = 16, kMaxVertex
 // las texturas (8 ranuras de 8 bytes, 0x128..0x168); si un shader pide una imagen fuera de ahí o en una ranura vacía,
 // se reparten por orden (la de offset menor, la primera ranura enlazada…). resolve_image registra lo que decide.
 constexpr uint32_t kImageHandleBase = 0x128;
-constexpr VkDeviceSize kStagingChunk = 16 << 20;  // también lo más grande que cabe en una reserva
+constexpr VkDeviceSize kStagingChunk = 16 << 20;  // también lo más grande que cabe en una reserva normal
+constexpr VkDeviceSize kMaxLargeStaging = 64 << 20;  // tope para niveles de textura grandes (32/64 MB)
 constexpr VkDeviceSize kFreeStagingBytes = 128 << 20;  // trozos de staging sueltos que se guardan para reutilizar
 constexpr int kLoggedDraws = 12;
 
@@ -578,9 +579,38 @@ public:
         for (const Chunk& c : chunks_) n += c.used > 0;
         return n;
     }
-    // Más de kStagingChunk no cabe: nullptr (antes se recortaba y quien copiaba el tamaño pedido escribía fuera).
+    // Más de kStagingChunk no cabe en alloc normal: nullptr (antes se recortaba y quien copiaba escribía fuera).
+    // alloc_large permite niveles de textura de hasta kMaxLargeStaging; esos trozos se destruyen al soltar (no van al pool).
     Alloc alloc(VkDeviceSize size, VkDeviceSize alignment) {
-        if (size > kStagingChunk) return {VK_NULL_HANDLE, 0, nullptr};
+        return alloc_impl(size, alignment, kStagingChunk);
+    }
+    Alloc alloc_large(VkDeviceSize size, VkDeviceSize alignment) {
+        return alloc_impl(size, alignment, kMaxLargeStaging);
+    }
+    void reset() {
+        for (Chunk& c : chunks_) c.used = 0;
+        current_ = 0;
+        failed_ = false;
+    }
+    // Libera los trozos de más (tras un pico, p. ej. subir texturas al cargar): con varios envíos en
+    // vuelo, cada uno guardando sus picos, la memoria se disparaba hasta que Android mataba el juego.
+    // Deja como mucho los `keep` primeros, y menos si pasan de `max_bytes` (sin bajar de uno, salvo que el único trozo
+    // sea mayor que max_bytes, p. ej. un staging grande de textura).
+    // Los trozos que suelta van a una reserva común (hasta kFreeStagingBytes) de la que vuelve a tirar grow(): MH Rise
+    // pasa de 16 MB por envío en cada frame mientras carga y, liberándolos y pidiéndolos otra vez a Vulkan cada vez
+    // (cada uno es un ioctl de kgsl y un munmap), NvnSubmit gastaba un tercio del tiempo en eso.
+    void trim(size_t keep, VkDeviceSize max_bytes = ~VkDeviceSize{0}) {
+        while (chunks_.size() > keep ||
+               (!chunks_.empty() && bytes() > max_bytes && (chunks_.size() > 1 || chunks_[0].size > max_bytes))) {
+            release(chunks_.back());
+            chunks_.pop_back();
+        }
+        current_ = std::min(current_, chunks_.empty() ? size_t{0} : chunks_.size() - 1);
+    }
+
+private:
+    Alloc alloc_impl(VkDeviceSize size, VkDeviceSize alignment, VkDeviceSize max_size) {
+        if (size > max_size) return {VK_NULL_HANDLE, 0, nullptr};
         for (;; current_++) {
             if (current_ == chunks_.size() && (failed_ || !grow(size))) return {VK_NULL_HANDLE, 0, nullptr};
             Chunk& c = chunks_[current_];
@@ -591,26 +621,6 @@ public:
             }
         }
     }
-    void reset() {
-        for (Chunk& c : chunks_) c.used = 0;
-        current_ = 0;
-        failed_ = false;
-    }
-    // Libera los trozos de más (tras un pico, p. ej. subir texturas al cargar): con varios envíos en
-    // vuelo, cada uno guardando sus picos, la memoria se disparaba hasta que Android mataba el juego.
-    // Deja como mucho los `keep` primeros, y menos si pasan de `max_bytes` (sin bajar de uno).
-    // Los trozos que suelta van a una reserva común (hasta kFreeStagingBytes) de la que vuelve a tirar grow(): MH Rise
-    // pasa de 16 MB por envío en cada frame mientras carga y, liberándolos y pidiéndolos otra vez a Vulkan cada vez
-    // (cada uno es un ioctl de kgsl y un munmap), NvnSubmit gastaba un tercio del tiempo en eso.
-    void trim(size_t keep, VkDeviceSize max_bytes = ~VkDeviceSize{0}) {
-        while (chunks_.size() > keep || (chunks_.size() > 1 && bytes() > max_bytes)) {
-            release(chunks_.back());
-            chunks_.pop_back();
-        }
-        current_ = std::min(current_, chunks_.empty() ? size_t{0} : chunks_.size() - 1);
-    }
-
-private:
     struct Chunk {
         VkBuffer buffer;
         VkDeviceMemory memory;
@@ -627,8 +637,8 @@ private:
         return f;
     }
     static void release(const Chunk& ch) {
-        FreeChunks& f = free_chunks();
-        {
+        if (ch.size <= kStagingChunk) {
+            FreeChunks& f = free_chunks();
             std::lock_guard lock(f.m);
             if (f.bytes + ch.size <= kFreeStagingBytes) {
                 f.chunks.push_back(ch);
@@ -4968,7 +4978,7 @@ void Executor::upload(Texture& t) {
         for (uint32_t level = 0; level < L.levels.size() && level < static_cast<uint32_t>(std::max(t.desc.levels, 1)); level++) {
             const LevelLayout& lv = L.levels[level];
             const size_t linear_size = size_t{lv.width_blocks} * bpb * lv.height_blocks * lv.depth;
-            if (linear_size > kStagingChunk) {
+            if (linear_size > kMaxLargeStaging) {
                 NVN_LOG("nivel de textura de %zu bytes: no cabe en el staging\n", linear_size);
                 continue;
             }
@@ -5002,7 +5012,8 @@ void Executor::upload(Texture& t) {
                 }
                 slot = print;
             }
-            Staging::Alloc a = staging_->alloc(linear_size, 16);
+            Staging::Alloc a = linear_size > kStagingChunk ? staging_->alloc_large(linear_size, 16)
+                                                           : staging_->alloc(linear_size, 16);
             if (!a.data) return;
             // ASTC: un bloque a cero no lo produce ningún codificador (es inválido: magenta). Un nivel con más del 1%
             // así no está cargado aún (MH Rise crea sus texturas con todos los mips y trae los grandes por streaming);
